@@ -1069,6 +1069,31 @@ fn upgrade_to_https(uri: &str) -> String {
     format!("https://{}", &uri[7..])
 }
 
+fn confirm_external(view: &WebView, scheme: &str, target: &str) {
+    let Some(handler) = gtk::gio::AppInfo::default_for_uri_scheme(scheme) else { return };
+    let parent = view.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok());
+    let shown: String = target.chars().take(300).collect();
+    let dialog = gtk::MessageDialog::new(
+        parent.as_ref(),
+        gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+        gtk::MessageType::Question,
+        gtk::ButtonsType::None,
+        &format!("Diese Seite möchte „{}“ öffnen.", gtk::prelude::AppInfoExt::name(&handler)),
+    );
+    dialog.set_secondary_text(Some(&shown));
+    dialog.add_button("Abbrechen", gtk::ResponseType::Cancel);
+    dialog.add_button("Öffnen", gtk::ResponseType::Accept);
+    dialog.set_default_response(gtk::ResponseType::Cancel);
+    let target = target.to_string();
+    dialog.connect_response(move |dialog, response| {
+        if response == gtk::ResponseType::Accept {
+            let _ = gtk::gio::AppInfo::launch_default_for_uri(&target, None::<&gtk::gio::AppLaunchContext>);
+        }
+        dialog.close();
+    });
+    dialog.show();
+}
+
 const INTERNAL_SCHEMES: &[&str] = &["http", "https", "file", "poezi", "about", "data", "blob", "javascript", "webkit-pdfjs-viewer"];
 
 fn decide_policy(sink: &SinkSlot, view: &WebView, decision: &PolicyDecision, kind: PolicyDecisionType, tor: bool, https_only: bool) -> bool {
@@ -1081,7 +1106,7 @@ fn decide_policy(sink: &SinkSlot, view: &WebView, decision: &PolicyDecision, kin
             if !scheme.is_empty() && !INTERNAL_SCHEMES.contains(&scheme.as_str()) {
                 decision.ignore();
                 if !tor && action.is_user_gesture() {
-                    let _ = gtk::gio::AppInfo::launch_default_for_uri(&target, None::<&gtk::gio::AppLaunchContext>);
+                    confirm_external(view, &scheme, &target);
                 }
                 return true;
             }

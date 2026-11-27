@@ -16,6 +16,7 @@ pub struct Status {
     pub progress: u8,
     pub summary: String,
     pub error: Option<String>,
+    pub stalled: Option<String>,
 }
 
 impl Status {
@@ -261,8 +262,13 @@ impl Tor {
                         status.progress = percent;
                         status.summary = rest.split_once("): ").map(|(_, s)| s.to_string()).unwrap_or_default();
                         status.error = None;
+                        status.stalled = None;
                         changed = true;
                     }
+                } else if line.contains("Problem bootstrapping") {
+                    let reason = line.rsplit_once('(').map(|(_, r)| r.split(';').next().unwrap_or(r).trim_end_matches(')').trim().to_string()).unwrap_or_default();
+                    status.stalled = Some(reason);
+                    changed = true;
                 } else if line.contains("[err]") {
                     status.error = Some(line.split("[err] ").nth(1).unwrap_or(&line).to_string());
                     changed = true;

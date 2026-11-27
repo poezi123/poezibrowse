@@ -494,10 +494,19 @@ fn tor_page(app: &App) -> String {
             + &favorite_tiles(app, Shelf::Tor)
     } else if status.running {
         format!(
-            "<p>Verbinde mit dem Tor-Netzwerk …</p><div class=\"progress\"><div style=\"width:{}%\"></div></div><p class=\"muted\">{} % · {}</p>",
+            "<p>Verbinde mit dem Tor-Netzwerk …</p><div class=\"progress\"><div style=\"width:{}%\"></div></div><p class=\"muted\">{} % · {}</p>{}",
             status.progress,
             status.progress,
-            escape(&status.summary)
+            escape(&status.summary),
+            status
+                .stalled
+                .as_ref()
+                .map(|reason| format!(
+                    "<p class=\"badge-err\">Tor kommt gerade nicht weiter{}.</p><p>Prüfe deine Internetverbindung oder wähle unter \
+                     <a href=\"poezi://settings#tor\">Einstellungen</a> eine andere Brückenart.</p>",
+                    if reason.is_empty() { String::new() } else { format!(" ({})", escape(reason)) }
+                ))
+                .unwrap_or_default()
         )
     } else {
         "<p>Tor ist aus. Öffne einen neuen Tor-Tab, um dich zu verbinden.</p>".to_string()

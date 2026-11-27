@@ -44,12 +44,17 @@ build() {
   cd "${srcdir}/${pkgname}"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
+  export RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${srcdir}/${pkgname}=/src"
+  export CFLAGS="${CFLAGS} -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=${srcdir}/${pkgname}=/src"
+  export CXXFLAGS="${CXXFLAGS} -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=${srcdir}/${pkgname}=/src"
   cargo build --release --features cef
 }
 
 check() {
   cd "${srcdir}/${pkgname}"
   export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  export RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${srcdir}/${pkgname}=/src"
   cargo test --release --features cef
 }
 

@@ -5,11 +5,14 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 target="${1:?Zielordner fehlt – packaging/release/build-release.sh <zielordner>}"
 version="$(sed -nE 's/^version = "([0-9.]+)"/\1/p' "$root/Cargo.toml" | head -1)"
 appid=io.github.poezi123.PoeziBrowse
-binary="$root/target/release/poezibrowse"
+dist="$root/target/dist"
+binary="$dist/release/poezibrowse"
+remap="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$root=/src"
+prefixmap="-ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=$root=/src"
 
-(cd "$root" && cargo build --release --locked --features cef)
+(cd "$root" && CARGO_TARGET_DIR="$dist" RUSTFLAGS="$remap" CFLAGS="$prefixmap" CXXFLAGS="$prefixmap" cargo build --release --locked --features cef)
 
-cefdir="$(find "$root/target/release/build" -maxdepth 3 -type d -name cef_linux_x86_64 | head -1)"
+cefdir="$(find "$dist/release/build" -maxdepth 3 -type d -name cef_linux_x86_64 | head -1)"
 if [[ -z "$cefdir" || ! -f "$cefdir/libcef.so" ]]; then
   echo "CEF-Distribution nicht gefunden – erst 'cargo build --release --features cef' laufen lassen" >&2
   exit 1

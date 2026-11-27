@@ -93,6 +93,42 @@ fn cef_resource_dir() -> Option<std::path::PathBuf> {
     None
 }
 
+fn suid_helper() -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let path = cef_resource_dir()?.join("chrome-sandbox");
+    let meta = std::fs::metadata(&path).ok()?;
+    (meta.uid() == 0 && meta.mode() & 0o4000 != 0).then_some(path)
+}
+
+fn user_namespaces_usable() -> bool {
+    let read = |path: &str| std::fs::read_to_string(path).ok().map(|s| s.trim().to_string());
+    if read("/proc/sys/kernel/unprivileged_userns_clone").as_deref() == Some("0") {
+        return false;
+    }
+    if read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").as_deref() == Some("1") {
+        return false;
+    }
+    read("/proc/sys/user/max_user_namespaces").and_then(|v| v.parse::<u64>().ok()).is_some_and(|n| n > 0)
+}
+
+fn sandbox_usable() -> bool {
+    if std::env::var_os("POEZI_CEF_NO_SANDBOX").is_some() {
+        return false;
+    }
+    if user_namespaces_usable() {
+        return true;
+    }
+    match suid_helper() {
+        Some(path) => {
+            if std::env::var_os("CHROME_DEVEL_SANDBOX").is_none() {
+                unsafe { std::env::set_var("CHROME_DEVEL_SANDBOX", &path) };
+            }
+            true
+        }
+        None => false,
+    }
+}
+
 fn cache_dir() -> Option<String> {
     let dir = dirs::cache_dir()?.join("poezibrowse").join("chromium");
     std::fs::create_dir_all(&dir).ok()?;
@@ -123,6 +159,12 @@ wrap_app! {
                 Some(&CefString::from(ozone)),
             );
             command_line.append_switch(Some(&CefString::from("enable-smooth-scrolling")));
+            if ozone == "wayland" {
+                command_line.append_switch_with_value(
+                    Some(&CefString::from("disable-features")),
+                    Some(&CefString::from("Vulkan")),
+                );
+            }
             if std::env::var_os("POEZI_CEF_GPU").as_deref() == Some(std::ffi::OsStr::new("1")) {
                 command_line.append_switch(Some(&CefString::from("ignore-gpu-blocklist")));
                 command_line.append_switch(Some(&CefString::from("enable-gpu-rasterization")));
@@ -130,7 +172,9 @@ wrap_app! {
                 command_line.append_switch(Some(&CefString::from("disable-gpu")));
                 command_line.append_switch(Some(&CefString::from("disable-gpu-compositing")));
             }
-            command_line.append_switch(Some(&CefString::from("no-sandbox")));
+            if !sandbox_usable() {
+                command_line.append_switch(Some(&CefString::from("no-sandbox")));
+            }
         }
     }
 }
@@ -155,7 +199,7 @@ pub fn ensure_initialized() -> bool {
     let args = cef::args::Args::new();
     let mut app = PoeziApp::new();
     let mut settings = cef::Settings::default();
-    settings.no_sandbox = 1;
+    settings.no_sandbox = if sandbox_usable() { 0 } else { 1 };
     settings.external_message_pump = 1;
     settings.multi_threaded_message_loop = 0;
     settings.windowless_rendering_enabled = 1;
