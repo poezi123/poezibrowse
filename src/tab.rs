@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::rc::Weak;
 use std::time::Instant;
 
 use gtk::prelude::*;
@@ -27,6 +28,8 @@ pub struct Tab {
     audio: gtk::Button,
     pub close_button: gtk::Button,
     pub page: RefCell<Option<Box<dyn Page>>>,
+    pub opener: RefCell<Weak<Tab>>,
+    pub generation: Cell<u64>,
     pub snapshot: RefCell<Option<Snapshot>>,
     pub last_active: Cell<Instant>,
     pub crashed_at: Cell<Option<Instant>>,
@@ -86,6 +89,8 @@ impl Tab {
             audio,
             close_button,
             page: RefCell::new(None),
+            opener: RefCell::default(),
+            generation: Cell::new(0),
             snapshot: RefCell::new(None),
             last_active: Cell::new(Instant::now()),
             crashed_at: Cell::new(None),
@@ -100,6 +105,9 @@ impl Tab {
         if active {
             style.add_class("active");
         } else {
+            if style.has_class("active") {
+                self.last_active.set(Instant::now());
+            }
             style.remove_class("active");
         }
     }
@@ -155,8 +163,16 @@ impl Tab {
         self.refresh_label();
     }
 
+    pub fn detach(&self) -> Option<Box<dyn Page>> {
+        let page = self.page.borrow_mut().take()?;
+        // GTK and CEF can emit navigation and close signals during teardown.
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.container.remove(&page.widget());
+        Some(page)
+    }
+
     pub fn sleep(&self) -> bool {
-        let Some(page) = self.page.borrow_mut().take() else { return false };
+        let Some(page) = self.detach() else { return false };
         *self.snapshot.borrow_mut() = Some(Snapshot {
             uri: page.uri().unwrap_or_default(),
             title: page.title().unwrap_or_default(),
@@ -164,8 +180,6 @@ impl Tab {
             state: page.save_state(),
         });
         page.close();
-        let widget = page.widget();
-        self.container.remove(&widget);
         drop(page);
         self.label.style_context().add_class("sleeping");
         self.refresh_label();

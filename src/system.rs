@@ -275,11 +275,15 @@ pub fn crash_log_path() -> PathBuf {
     config::cache_dir().join("crashes.log")
 }
 
-pub fn log_crash(uri: &str, reason: &str) {
+pub fn log_crash(uri: &str, reason: &str, engine: config::EngineKind) {
     use std::io::Write;
     let host = config::host_of(uri).unwrap_or_default();
     let when = gtk::glib::DateTime::now_local().ok().and_then(|d| d.format("%Y-%m-%d %H:%M:%S").ok()).map(|s| s.to_string()).unwrap_or_default();
-    let line = format!("{when}  {reason}  {host}  WebKitGTK {}\n", webkit_version());
+    let version = match engine {
+        config::EngineKind::Webkit => format!("WebKitGTK {}", webkit_version()),
+        config::EngineKind::Chromium => "Chromium".to_string(),
+    };
+    let line = format!("{when}  {reason}  {host}  {version}\n");
     let path = crash_log_path();
     if let Some(dir) = path.parent() {
         let _ = config::private_dir(dir);

@@ -167,7 +167,7 @@ Gemessen auf demselben Rechner mit frischem Profil (anteiliger Speicher aller Pr
 Den meisten Speicher brauchen die Webseiten selbst. PoeziBrowse spart, wo es geht:
 
 - Hintergrund-Tabs schlafen nach 10 Minuten ein und geben ihren Speicher komplett frei
-- RAM-Budget (Standard 1,5 GB): darüber schläft sofort der am längsten unbenutzte Tab ein
+- Bei Überschreitung des RAM-Budgets (Standard 1,5 GB) bleibt ein frisch verlassener Tab mindestens eine Minute wach. Ladende Seiten, beide Seiten der geteilten Ansicht und miteinander verbundene Popup-Tabs bleiben aktiv.
 - Bis zu sechs Tabs derselben Website teilen sich einen Web-Prozess – ein Absturz reißt keine anderen Seiten mit
 - WebKit gibt seine Caches frei, wenn PoeziBrowse im Hintergrund ist
 - Filterlisten werden in einem kurzlebigen Hilfsprozess umgewandelt
@@ -196,11 +196,23 @@ Den meisten Speicher brauchen die Webseiten selbst. PoeziBrowse spart, wo es geh
 
 <a id="faq"></a>
 
-**Warum WebKit und keine selbst geschriebene Engine?**
-Eine Engine, die das heutige Web kann, ist ein Projekt über viele Jahre mit Hunderten Leuten. WebKit
-ist ausgereift, schnell und leichter als Chromium. [Servo](https://servo.org), die in Rust geschriebene
-Browser-Engine, soll später als zweite Engine dazukommen – siehe das
-[Issue](https://github.com/poezi123/poezibrowse/issues/1).
+**Welche Engine ist aktiv?**
+
+Wenn beide Engines eingebaut sind, zeigt die Leiste neben „Neu laden“ die aktive Engine an.
+Die interne Startseite verwendet WebKit. Für die erste Webseite im normalen Tab gilt
+**Einstellungen → Engine für neue Tabs**. Private und Tor-Tabs bleiben in WebKit.
+**Menü → In anderer Engine öffnen** lässt den bisherigen Tab offen. Cookies und laufende
+Anmeldungen werden nicht übertragen. Der optionale Chromium-Build verwendet derzeit weder
+die CEF-Sandbox noch den WebKit-Werbeblocker.
+
+**Was kann ich tun, wenn eine Anmeldung oder ein Captcha in WebKit hängen bleibt?**
+
+Unter **Einstellungen → WebKit-Kompatibilität** kannst du gezielt einen Hostnamen wie
+`login.example.org` eintragen. Speichere die Einstellung, starte PoeziBrowse neu und beginne
+die Anmeldung auf der Startseite des Anbieters. Auf dem angegebenen HTTPS-Host entfallen die
+Skripte für Fingerprinting-Schutz und Videoformate. Das kann die Wiedererkennung erleichtern.
+Die Ausnahme gilt nur in normalen Tabs außerhalb des strengen Modus. Zum Rückgängigmachen
+entferne den Eintrag und starte den Browser neu.
 
 **Manche WebM-Videos spielen nicht.**
 WebKitGTK 2.52 kann VP9-Videos, die direkt als WebM-Datei eingebunden sind, nicht abspielen – das

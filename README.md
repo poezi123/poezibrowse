@@ -169,7 +169,7 @@ Measured on the same machine with a fresh profile (proportional set size of all 
 Most of a browser's memory is used by the web pages themselves, so PoeziBrowse saves where it can:
 
 - Background tabs fall asleep after 10 minutes and free their memory completely
-- A RAM budget (default 1.5 GB): above it, the least recently used tab goes to sleep immediately
+- When the RAM budget (1.5 GB by default) is exceeded, a newly backgrounded tab stays awake for at least one minute. Loading pages, both panes of a split view and linked popup tabs stay awake.
 - Up to six tabs of the same website share one web process – a crash never takes other sites with it
 - WebKit releases its caches when PoeziBrowse is in the background
 - Filter lists are compiled in a short-lived helper process
@@ -198,11 +198,21 @@ Most of a browser's memory is used by the web pages themselves, so PoeziBrowse s
 
 <a id="faq"></a>
 
-**Why WebKit and not a browser engine written from scratch?**
-Writing an engine that handles today's web is a project of many years and hundreds of people.
-WebKit is mature, fast, and lighter than Chromium. Support for [Servo](https://servo.org), the browser
-engine written in Rust, is planned as a second engine – see the
-[issue](https://github.com/poezi123/poezibrowse/issues/1).
+**Which engine is active?**
+
+Dual-engine builds show the active engine beside the reload button. The built-in start page uses
+WebKit. Your choice under **Einstellungen → Engine für neue Tabs** applies to the first website
+in a normal tab. Private and Tor tabs stay on WebKit. **Menü → In anderer Engine öffnen** keeps
+the original tab open. The engines have separate cookies and sign-ins. The optional Chromium
+build currently runs without the CEF sandbox or WebKit's ad blocker.
+
+**What if a sign-in or CAPTCHA stalls in WebKit?**
+
+Under **Einstellungen → WebKit-Kompatibilität**, enter the exact hostname, such as
+`login.example.org`. Save, restart PoeziBrowse and start again from the site's home page.
+This skips the fingerprint protection and video format scripts on that HTTPS host, which may
+make you easier to recognize. It only affects normal tabs outside strict mode. Remove the entry
+and restart to undo the change.
 
 **Some WebM videos do not play.**
 WebKitGTK 2.52 fails to play VP9 videos embedded directly as WebM files – the same happens in

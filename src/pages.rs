@@ -614,6 +614,8 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
             Some("strict") => Fingerprint::Strict,
             _ => Fingerprint::Standard,
         };
+        c.webkit_compatibility_hosts = text("webkit_compatibility_hosts").unwrap_or_default()
+            .lines().map(|l| l.trim().to_ascii_lowercase()).filter(|l| !l.is_empty()).collect();
         c.user_agent = match text("user_agent").as_deref() {
             Some("safari") => UserAgent::Safari,
             Some("chrome") => UserAgent::Chrome,
@@ -682,6 +684,9 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
         app.layout_changed();
         app.passwords.remember_changed();
         app.apply_proxy();
+        for engine in app.engines() {
+            engine.refresh_filters();
+        }
         notice = "<div class=\"notice\">Gespeichert. Mit * markierte Einstellungen wirken nach einem Neustart von PoeziBrowse.</div>".into();
     }
 
@@ -700,7 +705,7 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
         row("Suchmaschine", "", format!("<select name=\"search_engine\">{engines}</select>")),
         row(
             "Engine für neue Tabs",
-            "Chromium (Blink) für Seiten, die WebKit nicht mögen. Engine-Wechsel wirkt erst nach Neustart",
+            "Gilt ab der ersten Webseite im normalen Tab. Interne Seiten, private und Tor-Tabs bleiben in WebKit. Chromium hat separate Cookies und verwendet den WebKit-Blocker nicht.",
             format!(
                 "<select name=\"engine\"><option value=\"webkit\"{}>WebKit</option><option value=\"chromium\"{}{chromium_disabled}>Chromium{}</option></select>",
                 if c.engine == EngineKind::Webkit { " selected" } else { "" },
@@ -709,7 +714,7 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
             ),
         ),
         row("Tabs schlafen legen nach", "Minuten ohne Benutzung, 0 = nie", format!("<input type=\"number\" min=\"0\" name=\"tab_sleep_minutes\" value=\"{}\">", c.tab_sleep_minutes)),
-        row("RAM-Budget (MB)", "Wird es überschritten, schläft sofort der am längsten unbenutzte Tab ein. 0 = aus", format!("<input type=\"number\" min=\"0\" name=\"ram_budget_mb\" value=\"{}\">", c.ram_budget_mb)),
+        row("RAM-Budget (MB)", "Bei Überschreitung schläft ein ungenutzter Hintergrund-Tab frühestens nach einer Minute ein. 0 = aus", format!("<input type=\"number\" min=\"0\" name=\"ram_budget_mb\" value=\"{}\">", c.ram_budget_mb)),
         row("Tabs pro Prozess *", "Nur Tabs derselben Website teilen sich einen Prozess – so reißt ein Absturz keine anderen Seiten mit", format!("<input type=\"number\" min=\"1\" max=\"50\" name=\"tabs_per_process\" value=\"{}\">", c.tabs_per_process)),
         row("Speicherlimit pro Prozess (MB) *", "Darüber gibt WebKit Caches frei, 0 = Standard", format!("<input type=\"number\" min=\"0\" name=\"memory_limit_mb\" value=\"{}\">", c.memory_limit_mb)),
         row("RAM-Sparmodus *", "Kleinere Caches für Bilder und Skripte", format!("<input type=\"checkbox\" name=\"saver_mode\"{}>", checked(c.saver_mode))),
@@ -839,6 +844,11 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
                 ("standard", "Standard (empfohlen)", c.fingerprint == Fingerprint::Standard),
                 ("strict", "Streng – manche Seiten funktionieren nicht", c.fingerprint == Fingerprint::Strict),
             ]),
+        ),
+        row(
+            "WebKit-Kompatibilität *",
+            "Bei Problemen mit Anmeldungen oder Captchas hier einen genauen Hostnamen pro Zeile eintragen. Auf diesen HTTPS-Seiten entfallen die Skripte für Fingerprinting-Schutz und Videoformate. Das erleichtert die Wiedererkennung. Gilt nur in normalen Tabs und außerhalb des strengen Modus.",
+            format!("<textarea name=\"webkit_compatibility_hosts\" placeholder=\"login.example.org\">{}</textarea>", escape(&c.webkit_compatibility_hosts.join("\n"))),
         ),
         row(
             "User-Agent *",

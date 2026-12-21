@@ -141,9 +141,10 @@ fn write(entries: Vec<(String, String)>) {
     }
 }
 
-type Callback = Box<dyn FnOnce(Vec<soup::Cookie>)>;
+// A failed read must never look like the user cleared all cookies.
+type Callback = Box<dyn FnOnce(Option<Vec<soup::Cookie>>)>;
 
-fn all_cookies(manager: &CookieManager, done: impl FnOnce(Vec<soup::Cookie>) + 'static) -> bool {
+fn all_cookies(manager: &CookieManager, done: impl FnOnce(Option<Vec<soup::Cookie>>) + 'static) -> bool {
     type GetAll = unsafe extern "C" fn(
         *mut webkit2gtk::ffi::WebKitCookieManager,
         *mut gtk::gio::ffi::GCancellable,
@@ -164,6 +165,8 @@ fn all_cookies(manager: &CookieManager, done: impl FnOnce(Vec<soup::Cookie>) + '
             let mut list = unsafe { finish(source as *mut _, result, &mut error) };
             if !error.is_null() {
                 unsafe { glib::ffi::g_error_free(error) };
+                callback(None);
+                return;
             }
             let head = list;
             while !list.is_null() {
@@ -176,8 +179,10 @@ fn all_cookies(manager: &CookieManager, done: impl FnOnce(Vec<soup::Cookie>) + '
             if !head.is_null() {
                 unsafe { glib::ffi::g_list_free(head) };
             }
+            callback(Some(cookies));
+        } else {
+            callback(None);
         }
-        callback(cookies);
     }
     let Some(get_all) = crate::system::symbol("webkit_cookie_manager_get_all_cookies") else { return false };
     let get_all: GetAll = unsafe { std::mem::transmute(get_all) };
@@ -218,6 +223,7 @@ impl Keeper {
             if let Some(k) = weak.upgrade() {
                 k.pending.set(false);
                 all_cookies(&k.manager, |cookies| {
+                    let Some(cookies) = cookies else { return };
                     let entries = entries(cookies);
                     std::thread::spawn(move || write(entries));
                 });
@@ -231,15 +237,20 @@ impl Keeper {
         let result: Rc<RefCell<Option<Vec<soup::Cookie>>>> = Rc::default();
         let slot = result.clone();
         if !all_cookies(&self.manager, move |cookies| {
-            *slot.borrow_mut() = Some(cookies);
+            *slot.borrow_mut() = cookies;
             flag.set(true);
         }) {
             return;
         }
         let context = glib::MainContext::default();
-        let start = std::time::Instant::now();
-        while !done.get() && start.elapsed() < Duration::from_secs(3) {
+        let timed_out = Rc::new(Cell::new(false));
+        let timeout = timed_out.clone();
+        let timer = glib::timeout_add_local_once(Duration::from_secs(3), move || timeout.set(true));
+        while !done.get() && !timed_out.get() {
             context.iteration(true);
+        }
+        if !timed_out.get() {
+            timer.remove();
         }
         if let Some(cookies) = result.take() {
             write(entries(cookies));

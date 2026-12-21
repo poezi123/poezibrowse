@@ -70,6 +70,7 @@ pub enum PageEvent {
     FaviconChanged,
     HoverLink(Option<String>),
     OpenInNewTab(String, bool),
+    InternalNavigation(String, webkit2gtk::PolicyDecision),
     Popup(Box<dyn Page>),
     Fullscreen(bool),
     AudioChanged,

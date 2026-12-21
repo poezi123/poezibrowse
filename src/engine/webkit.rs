@@ -44,7 +44,7 @@ pub struct WebKitEngine {
     blocking: RefCell<Option<Blocking>>,
     youtube: crate::youtube::YoutubeBlocker,
     media_fix: webkit2gtk::UserScript,
-    managers: RefCell<Vec<glib::WeakRef<UserContentManager>>>,
+    managers: RefCell<Vec<ManagedContent>>,
     tor_port: u16,
     fingerprint_script: Option<webkit2gtk::UserScript>,
     view_transition_guard: Option<webkit2gtk::UserScript>,
@@ -53,7 +53,6 @@ pub struct WebKitEngine {
     pub intercepting: std::cell::Cell<bool>,
     pub on_intercept: RefCell<Option<crate::engine::InterceptRoute>>,
     intercept_bypass: Rc<RefCell<std::collections::HashSet<String>>>,
-    tor_https_only: bool,
     https_only: bool,
     https_exceptions: Rc<[String]>,
     block_local_net: bool,
@@ -64,7 +63,12 @@ pub struct WebKitEngine {
     pub certificate_allowed: RefCell<Option<Rc<dyn Fn(&str, &str) -> bool>>>,
     pub on_certificate_accepted: RefCell<Option<Rc<dyn Fn(&str, &str)>>>,
     pending_certificates: RefCell<Vec<(String, String, String, String)>>,
-    applied: RefCell<std::collections::HashMap<usize, (Vec<&'static str>, bool, u64)>>,
+}
+
+struct ManagedContent {
+    manager: glib::WeakRef<UserContentManager>,
+    host: String,
+    applied: Option<(Vec<&'static str>, bool, u64)>,
 }
 
 #[derive(Clone)]
@@ -191,6 +195,8 @@ impl WebKitEngine {
             settings.set_enable_encrypted_media(false);
             settings.set_enable_javascript(config.tor_javascript);
         }
+        let compatibility = config.compatibility_patterns(mode);
+        let native_api_sites: Vec<_> = CAPTCHA_HOSTS.iter().copied().chain(compatibility.iter().map(String::as_str)).collect();
         let fingerprint_script = (fingerprint != Fingerprint::Off).then(|| {
             let mut seed = [0u8; 4];
             let _ = getrandom::fill(&mut seed);
@@ -203,7 +209,7 @@ impl WebKitEngine {
                 webkit2gtk::UserContentInjectedFrames::AllFrames,
                 webkit2gtk::UserScriptInjectionTime::Start,
                 &[],
-                CAPTCHA_HOSTS,
+                &native_api_sites,
             )
         });
 
@@ -231,7 +237,7 @@ impl WebKitEngine {
                 webkit2gtk::UserContentInjectedFrames::AllFrames,
                 webkit2gtk::UserScriptInjectionTime::Start,
                 &[],
-                &[],
+                &native_api_sites,
             ),
             managers: RefCell::new(Vec::new()),
             tor_port,
@@ -248,7 +254,6 @@ impl WebKitEngine {
             intercepting: std::cell::Cell::new(false),
             on_intercept: RefCell::new(None),
             intercept_bypass: Rc::new(RefCell::new(std::collections::HashSet::new())),
-            tor_https_only: config.tor_https_only,
             https_only: if mode == Mode::Tor { config.tor_https_only } else { config.https_only },
             https_exceptions: config.https_exceptions.clone().into(),
             block_local_net: mode != Mode::Tor && config.local_network_protection,
@@ -259,7 +264,6 @@ impl WebKitEngine {
             certificate_allowed: RefCell::new(None),
             on_certificate_accepted: RefCell::new(None),
             pending_certificates: RefCell::new(Vec::new()),
-            applied: RefCell::new(std::collections::HashMap::new()),
         })
     }
 
@@ -378,21 +382,24 @@ impl WebKitEngine {
 
     pub fn set_blocking(self: &Rc<Self>, blocking: Blocking) {
         let me = Rc::downgrade(self);
-        let blocker = Rc::downgrade(&blocking.blocker);
-        let filters_for = blocking.filters_for.clone();
-        blocking.blocker.connect_ready(move || {
-            let (Some(me), Some(blocker)) = (me.upgrade(), blocker.upgrade()) else { return };
-            let filters = blocker.select(&filters_for(""));
-            let mut managers = me.managers.borrow_mut();
-            managers.retain(|w| w.upgrade().is_some());
-            for ucm in managers.iter().filter_map(|w| w.upgrade()) {
-                blocker::remove_filters(&ucm);
-                for filter in &filters {
-                    blocker::add_filter(&ucm, filter);
-                }
+        let blocker = blocking.blocker.clone();
+        *self.blocking.borrow_mut() = Some(blocking);
+        blocker.connect_ready(move || {
+            if let Some(me) = me.upgrade() {
+                me.refresh_filters();
             }
         });
-        *self.blocking.borrow_mut() = Some(blocking);
+    }
+
+    pub fn refresh_filters(&self) {
+        let Some(blocking) = self.blocking.borrow().clone() else { return };
+        // Loading the lists is asynchronous. Keep each page's site exceptions
+        // even when new filters arrive in the middle of a sign-in.
+        self.managers.borrow_mut().retain_mut(|entry| {
+            let Some(ucm) = entry.manager.upgrade() else { return false };
+            self.apply_filters(&blocking, entry, &ucm);
+            true
+        });
     }
 
     pub fn is_dangerous(&self, uri: &str) -> bool {
@@ -403,29 +410,33 @@ impl WebKitEngine {
 
     fn update_blocking(&self, ucm: &UserContentManager, uri: &str) {
         let Some(blocking) = self.blocking.borrow().clone() else { return };
-        let host = config::host_of(uri).unwrap_or_default();
-        let ids = (blocking.filters_for)(&host);
-        let youtube = (blocking.enabled_for)(&host);
+        let mut managers = self.managers.borrow_mut();
+        if let Some(entry) = managers.iter_mut().find(|e| e.manager.upgrade().as_ref() == Some(ucm)) {
+            entry.host = config::host_of(uri).unwrap_or_default();
+            self.apply_filters(&blocking, entry, ucm);
+        }
+    }
+
+    fn apply_filters(&self, blocking: &Blocking, entry: &mut ManagedContent, ucm: &UserContentManager) {
+        let ids = (blocking.filters_for)(&entry.host);
+        let youtube = (blocking.enabled_for)(&entry.host);
         let generation = blocking.blocker.generation();
-        let key = ucm.as_ptr() as usize;
-        let wanted = (ids.clone(), youtube, generation);
-        if self.applied.borrow().get(&key) == Some(&wanted) {
+        if entry.applied.as_ref().is_some_and(|(old, yt, version)| *old == ids && *yt == youtube && *version == generation) {
             return;
         }
-        self.applied.borrow_mut().retain(|k, _| self.managers.borrow().iter().any(|w| w.upgrade().is_some_and(|u| u.as_ptr() as usize == *k)));
-        self.applied.borrow_mut().insert(key, wanted);
         blocker::remove_filters(ucm);
         self.youtube.apply(ucm, youtube);
         for filter in blocking.blocker.select(&ids) {
             blocker::add_filter(ucm, &filter);
         }
+        entry.applied = Some((ids, youtube, generation));
     }
 
     pub fn set_intercepting(&self, on: bool) {
         if self.intercepting.replace(on) == on {
             return;
         }
-        for ucm in self.managers.borrow().iter().filter_map(|w| w.upgrade()) {
+        for ucm in self.managers.borrow().iter().filter_map(|e| e.manager.upgrade()) {
             webkit2gtk::UserContentManagerExt::remove_script(&ucm, &self.hold_script);
             if on {
                 webkit2gtk::UserContentManagerExt::add_script(&ucm, &self.hold_script);
@@ -484,13 +495,13 @@ impl WebKitEngine {
         if let Some(script) = &self.fingerprint_script {
             webkit2gtk::UserContentManagerExt::add_script(&ucm, script);
         }
+        let mut entry = ManagedContent { manager: ucm.downgrade(), host: String::new(), applied: None };
         if let Some(blocking) = self.blocking.borrow().as_ref() {
-            for filter in blocking.blocker.select(&(blocking.filters_for)("")) {
-                blocker::add_filter(&ucm, &filter);
-            }
-            self.youtube.apply(&ucm, (blocking.enabled_for)(""));
+            self.apply_filters(blocking, &mut entry, &ucm);
         }
-        self.managers.borrow_mut().push(ucm.downgrade());
+        let mut managers = self.managers.borrow_mut();
+        managers.retain(|e| e.manager.upgrade().is_some());
+        managers.push(entry);
         ucm
     }
 
@@ -726,10 +737,8 @@ impl WebKitPage {
         v.connect_decide_policy(move |view, decision, kind| {
             let mut target = String::new();
             if matches!(kind, PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction) {
-                target = decision
-                    .downcast_ref::<NavigationPolicyDecision>()
-                    .and_then(|n| n.navigation_action())
-                    .and_then(|a| a.request())
+                let mut action = decision.downcast_ref::<NavigationPolicyDecision>().and_then(|n| n.navigation_action());
+                target = action.as_ref().and_then(|a| a.request())
                     .and_then(|r| r.uri())
                     .map(|u| u.to_string())
                     .unwrap_or_default();
@@ -746,7 +755,12 @@ impl WebKitPage {
                     s.emit(PageEvent::Blocked(target));
                     return true;
                 }
-                if block_local_net && !showing_blocked(&target) && is_local_navigation(view, &target) {
+                // A user picking a saved link on the built-in start page is
+                // equivalent to selecting that bookmark from the GTK toolbar.
+                let chosen_favorite = view.uri().as_deref() == Some("poezi://start")
+                    && action.as_mut().is_some_and(|a| a.is_user_gesture()
+                        && a.navigation_type() == webkit2gtk::NavigationType::LinkClicked && !a.is_redirect());
+                if block_local_net && !chosen_favorite && !showing_blocked(&target) && is_local_navigation(view, &target) {
                     decision.ignore();
                     show_local_blocked(view, &target);
                     return true;
@@ -789,7 +803,7 @@ impl WebKitPage {
                     }
                 }
             }
-            let eff_https = https_only && config::host_of(&target).map(|h| !host_in_list(&h, &https_exceptions)).unwrap_or(true);
+            let eff_https = https_only && (tor || !config::host_of(&target).is_some_and(|h| host_in_list(&h, &https_exceptions)));
             decide_policy(&s, view, decision, kind, tor, eff_https)
         });
 
@@ -1025,17 +1039,14 @@ fn is_private_v4(ip: u32) -> bool {
 }
 
 pub fn is_local_host(host: &str) -> bool {
-    let host = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    let host = host.trim_end_matches('.').trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
     if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
         return true;
     }
-    if host == "::1" || host == "::" || host.starts_with("fc") || host.starts_with("fd") || host.starts_with("fe80") {
-        return true;
-    }
-    if let Some(tail) = host.rsplit(':').next() {
-        if tail.contains('.') && parse_ipv4(tail).is_some_and(is_private_v4) {
-            return true;
-        }
+    // Prefix tests on raw hostnames would also match ordinary DNS names.
+    if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
+        return ip.is_loopback() || ip.is_unspecified() || ip.is_unique_local() || ip.is_unicast_link_local()
+            || ip.to_ipv4().is_some_and(|v4| is_private_v4(u32::from(v4)));
     }
     parse_ipv4(&host).is_some_and(is_private_v4)
 }
@@ -1071,12 +1082,18 @@ fn upgrade_to_https(uri: &str) -> String {
 
 const INTERNAL_SCHEMES: &[&str] = &["http", "https", "file", "poezi", "about", "data", "blob", "javascript", "webkit-pdfjs-viewer"];
 
+fn may_reopen_as_get(nav: webkit2gtk::NavigationType, method: Option<&str>, redirect: bool) -> bool {
+    use webkit2gtk::NavigationType::{FormSubmitted, LinkClicked};
+    !redirect && method == Some("GET") && matches!(nav, LinkClicked | FormSubmitted)
+}
+
 fn decide_policy(sink: &SinkSlot, view: &WebView, decision: &PolicyDecision, kind: PolicyDecisionType, tor: bool, https_only: bool) -> bool {
     match kind {
         PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => {
             let Some(nav) = decision.downcast_ref::<NavigationPolicyDecision>() else { return false };
             let Some(mut action) = nav.navigation_action() else { return false };
-            let target = action.request().and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
+            let request = action.request();
+            let target = request.as_ref().and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
             let scheme = target.split_once(':').map(|(s, _)| s.to_ascii_lowercase()).unwrap_or_default();
             if !scheme.is_empty() && !INTERNAL_SCHEMES.contains(&scheme.as_str()) {
                 decision.ignore();
@@ -1085,10 +1102,13 @@ fn decide_policy(sink: &SinkSlot, view: &WebView, decision: &PolicyDecision, kin
                 }
                 return true;
             }
+            let method = request.as_ref().and_then(|r| r.http_method());
+            let nav_type = action.navigation_type();
+            let can_reopen = may_reopen_as_get(nav_type, method.as_deref(), action.is_redirect());
+            let clicked = nav_type == webkit2gtk::NavigationType::LinkClicked && can_reopen;
             if https_only && needs_https(&target) {
                 decision.ignore();
-                let clicked = action.navigation_type() == webkit2gtk::NavigationType::LinkClicked && action.frame_name().is_none();
-                if kind == PolicyDecisionType::NavigationAction && clicked {
+                if kind == PolicyDecisionType::NavigationAction && clicked && action.frame_name().is_none() {
                     view.load_uri(&upgrade_to_https(&target));
                 }
                 return true;
@@ -1098,12 +1118,16 @@ fn decide_policy(sink: &SinkSlot, view: &WebView, decision: &PolicyDecision, kin
             }
             let ctrl = action.modifiers() & gtk::gdk::ModifierType::CONTROL_MASK.bits() != 0;
             let middle = action.mouse_button() == 2;
-            if middle || ctrl {
-                if let Some(uri) = action.request().and_then(|r| r.uri()) {
-                    decision.ignore();
-                    sink.emit(PageEvent::OpenInNewTab(uri.to_string(), true));
-                    return true;
-                }
+            if clicked && (middle || ctrl) {
+                decision.ignore();
+                sink.emit(PageEvent::OpenInNewTab(target, true));
+                return true;
+            }
+            if can_reopen && !tor && matches!(scheme.as_str(), "http" | "https")
+                && action.frame_name().is_none() && view.uri().is_some_and(|u| u.starts_with("poezi://"))
+            {
+                sink.emit(PageEvent::InternalNavigation(target, decision.clone()));
+                return true;
             }
             false
         }
@@ -1370,13 +1394,19 @@ impl Page for PageHandle {
         self.0.sink.set(sink);
     }
     fn load_uri(&self, uri: &str) {
-        if self.0.engine.mode == Mode::Tor && self.0.engine.tor_https_only && needs_https(uri) {
+        let engine = &self.0.engine;
+        engine.update_blocking(&self.0.content_manager, uri);
+        if engine.https_only && needs_https(uri) && (engine.mode == Mode::Tor
+            || !config::host_of(uri).is_some_and(|h| host_in_list(&h, &engine.https_exceptions))) {
             self.0.view.load_uri(&upgrade_to_https(uri));
         } else {
             self.0.view.load_uri(uri);
         }
     }
     fn reload(&self, bypass_cache: bool) {
+        if let Some(uri) = self.0.view.uri() {
+            self.0.engine.update_blocking(&self.0.content_manager, &uri);
+        }
         if bypass_cache {
             self.0.view.reload_bypass_cache();
         } else {
@@ -1476,16 +1506,29 @@ impl Page for PageHandle {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_local_host, needs_https, site_key, upgrade_to_https};
+    use super::{is_local_host, may_reopen_as_get, needs_https, site_key, upgrade_to_https};
+
+    #[test]
+    fn only_direct_get_links_and_searches_can_change_engines() {
+        use webkit2gtk::NavigationType::*;
+        assert!(may_reopen_as_get(LinkClicked, Some("GET"), false));
+        assert!(may_reopen_as_get(FormSubmitted, Some("GET"), false));
+        assert!(!may_reopen_as_get(FormSubmitted, Some("POST"), false));
+        assert!(!may_reopen_as_get(FormResubmitted, Some("GET"), false));
+        assert!(!may_reopen_as_get(LinkClicked, Some("GET"), true));
+        assert!(!may_reopen_as_get(LinkClicked, None, false));
+        assert!(!may_reopen_as_get(Other, Some("GET"), false));
+    }
 
     #[test]
     fn local_hosts() {
         for h in ["localhost", "127.0.0.1", "10.1.2.3", "192.168.0.5", "172.16.0.1", "172.31.255.255", "169.254.1.1",
                   "nas.local", "::1", "fd00::1", "2130706433", "0x7f.0.0.1", "0177.0.0.1", "127.1", "127.0.1",
-                  "::ffff:127.0.0.1", "[::1]"] {
+                  "::ffff:127.0.0.1", "[::1]", "fd12::2", "fe90::1", "localhost.", "[::ffff:7f00:1]"] {
             assert!(is_local_host(h), "{h} should be local");
         }
-        for h in ["example.com", "8.8.8.8", "172.32.0.1", "11.0.0.1", "github.com", "192.169.0.1", "1.2.3.4"] {
+        for h in ["example.com", "8.8.8.8", "172.32.0.1", "11.0.0.1", "github.com", "192.169.0.1", "1.2.3.4",
+                  "fc.example.com", "fd.example.net", "fe80.example.org", "2001:db8::1"] {
             assert!(!is_local_host(h), "{h} should not be local");
         }
     }

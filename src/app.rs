@@ -19,8 +19,7 @@ use crate::storage::Storage;
 use crate::passwords::PasswordManager;
 use crate::{memory, pages};
 
-#[cfg(feature = "cef")]
-fn is_web_uri(uri: &str) -> bool {
+pub fn is_web_uri(uri: &str) -> bool {
     let u = uri.trim_start();
     u.starts_with("http://")
         || u.starts_with("https://")
@@ -371,11 +370,8 @@ impl App {
     pub fn create_page(&self, engine: EngineKind, mode: Mode, uri: &str) -> Box<dyn Page> {
         #[cfg(feature = "cef")]
         if engine == EngineKind::Chromium && mode == Mode::Normal && is_web_uri(uri) {
-            let (zoom, accelerated) = {
-                let c = self.config.borrow();
-                (c.default_zoom, c.hardware_acceleration)
-            };
-            if let Some(page) = crate::engine::chromium::ChromiumPage::new(uri, zoom, accelerated) {
+            let zoom = self.config.borrow().default_zoom;
+            if let Some(page) = crate::engine::chromium::ChromiumPage::new(zoom) {
                 return page;
             }
         }
@@ -717,11 +713,12 @@ impl App {
             .borrow()
             .iter()
             .flat_map(|w| w.sleep_candidates().into_iter().map(move |t| (w.clone(), t)))
+            .filter(|(_, t)| t.last_active.get().elapsed() >= Duration::from_secs(60))
             .min_by_key(|(_, t)| t.last_active.get());
-        for engine in self.engines() {
-            engine.release_memory();
-        }
         if let Some((window, tab)) = candidate {
+            for engine in self.engines() {
+                engine.release_memory();
+            }
             window.put_to_sleep(&tab);
         }
     }

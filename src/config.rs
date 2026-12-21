@@ -79,6 +79,7 @@ pub struct Config {
     pub proxy_url: String,
     pub proxy_ignore: Vec<String>,
     pub fingerprint: Fingerprint,
+    pub webkit_compatibility_hosts: Vec<String>,
     pub user_agent: UserAgent,
     pub user_agent_custom: String,
     pub tor_https_only: bool,
@@ -363,6 +364,22 @@ impl Config {
     pub fn fingerprint_for(&self, mode: Mode) -> Fingerprint {
         if mode == Mode::Tor { Fingerprint::Strict } else { self.fingerprint }
     }
+
+    pub fn compatibility_patterns(&self, mode: Mode) -> Vec<String> {
+        if mode != Mode::Normal || self.fingerprint == Fingerprint::Strict {
+            return Vec::new();
+        }
+        // Only explicit hostnames. Never interpret a wildcard or URL as a
+        // WebKit match pattern, even when the config file was edited by hand.
+        self.webkit_compatibility_hosts.iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|host| host.len() <= 253 && host.contains('.') && host.split('.').all(|label| {
+                !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-')
+                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            }))
+            .map(|host| format!("https://{host}/*"))
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -442,6 +459,7 @@ impl Default for Config {
             proxy_url: String::new(),
             proxy_ignore: vec!["localhost".into(), "127.0.0.1".into(), "::1".into()],
             fingerprint: Fingerprint::Standard,
+            webkit_compatibility_hosts: Vec::new(),
             user_agent: UserAgent::Default,
             user_agent_custom: String::new(),
             tor_https_only: true,
@@ -741,6 +759,20 @@ mod tests {
         assert!(!valid_proxy_url("ftp://proxy:21"));
         assert!(!valid_proxy_url("http://proxy"));
         assert!(!valid_proxy_url("socks5://:1080"));
+    }
+
+    #[test]
+    fn compatibility_is_opt_in_for_exact_https_hosts_only() {
+        let mut c = Config::default();
+        assert!(c.compatibility_patterns(Mode::Normal).is_empty());
+        c.webkit_compatibility_hosts = ["Login.Example.org", "*.example.org", "example.org/path",
+            "https://example.org", "foo..org", "example.org:443", "*", "example.org@other.org"]
+            .map(str::to_string).to_vec();
+        assert_eq!(c.compatibility_patterns(Mode::Normal), ["https://login.example.org/*"]);
+        assert!(c.compatibility_patterns(Mode::Private).is_empty());
+        assert!(c.compatibility_patterns(Mode::Tor).is_empty());
+        c.fingerprint = Fingerprint::Strict;
+        assert!(c.compatibility_patterns(Mode::Normal).is_empty());
     }
 
     #[test]

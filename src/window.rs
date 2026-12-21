@@ -18,6 +18,11 @@ use crate::titlebar::TitleBar;
 const TAB_TARGET: &str = "application/x-poezibrowse-tab";
 const FAVORITE_TARGET: &str = "application/x-poezibrowse-favorite";
 
+fn from_internal_to_chromium(mode: Mode, preferred: EngineKind, current: &str, target: &str) -> bool {
+    mode == Mode::Normal && preferred == EngineKind::Chromium
+        && current.starts_with("poezi://") && crate::app::is_web_uri(target)
+}
+
 pub struct BrowserWindow {
     me: Weak<BrowserWindow>,
     app: Rc<App>,
@@ -1073,9 +1078,12 @@ impl BrowserWindow {
         }
         let w = self.weak();
         let t = Rc::downgrade(tab);
+        let generation = tab.generation.get();
         page.set_event_sink(Rc::new(move |event| {
             if let (Some(w), Some(t)) = (w.upgrade(), t.upgrade()) {
-                w.on_page_event(&t, event);
+                if t.generation.get() == generation {
+                    w.on_page_event(&t, event);
+                }
             }
         }));
         let z = self.app.config.borrow().default_zoom;
@@ -1114,7 +1122,13 @@ impl BrowserWindow {
         self.connect_page(&tab, page.as_ref());
         page.load_uri(uri);
         tab.attach(page);
-        tab.set_active(self.current_tab().is_some_and(|t| t.id == tab.id));
+        let active = self.current_tab().is_some_and(|t| t.id == tab.id);
+        tab.set_active(active);
+        // The notebook selected an empty container before we attached the view.
+        // Give a foreground web page keyboard input, including HTML autofocus.
+        if active && !background && crate::app::is_web_uri(uri) {
+            self.with_page(|p| p.widget().grab_focus());
+        }
         self.update_toolbar();
         tab
     }
@@ -1167,7 +1181,7 @@ impl BrowserWindow {
         if self.tabs.borrow().len() == 1 {
             self.open_tab(&self.app.homepage(Mode::Normal), false);
         }
-        if let Some(page) = tab.page.borrow_mut().take() {
+        if let Some(page) = tab.detach() {
             page.close();
         }
         self.tabs.borrow_mut().retain(|t| t.id != tab.id);
@@ -1239,11 +1253,17 @@ impl BrowserWindow {
 
     pub fn sleep_candidates(&self) -> Vec<Rc<Tab>> {
         let current = self.current_tab().map(|t| t.id);
-        self.tabs
-            .borrow()
-            .iter()
-            .filter(|t| Some(t.id) != current && !t.is_sleeping())
-            .filter(|t| !t.page.borrow().as_ref().is_some_and(|p| p.is_playing_audio()))
+        let tabs = self.tabs.borrow();
+        let mut linked = std::collections::HashSet::new();
+        for tab in tabs.iter() {
+            if let Some(opener) = tab.opener.borrow().upgrade() {
+                linked.insert(tab.id);
+                linked.insert(opener.id);
+            }
+        }
+        tabs.iter()
+            .filter(|t| Some(t.id) != current && !self.split_contains(t.id) && !linked.contains(&t.id))
+            .filter(|t| t.page.borrow().as_ref().is_some_and(|p| !p.is_playing_audio() && !p.is_loading()))
             .cloned()
             .collect()
     }
@@ -1289,26 +1309,27 @@ impl BrowserWindow {
             EngineKind::Webkit => EngineKind::Chromium,
             EngineKind::Chromium => EngineKind::Webkit,
         };
-        let tor = tab.mode == Mode::Tor;
-        if !other.available() || tor {
+        let uri = tab.uri();
+        if !other.available() || tab.mode.is_private() || !crate::app::is_web_uri(&uri) {
             let dialog = gtk::MessageDialog::new(
                 Some(&self.window),
                 gtk::DialogFlags::MODAL,
                 gtk::MessageType::Info,
                 gtk::ButtonsType::Ok,
-                if tor { "Im Tor-Modus läuft nur WebKit." } else { "Servo ist noch nicht verfügbar." },
+                if tab.mode.is_private() {
+                    "Private und Tor-Tabs verwenden immer WebKit."
+                } else if !other.available() {
+                    "Diese Version von PoeziBrowse enthält kein Chromium."
+                } else {
+                    "Öffne zuerst eine Webseite. Interne Seiten verwenden WebKit."
+                },
             );
-            if !tor {
-                dialog.set_secondary_text(Some("Die Servo-Engine kommt in einer späteren Version."));
-            }
             dialog.connect_response(|d, _| d.close());
             dialog.show_all();
             return;
         }
-        let uri = tab.uri();
-        let new_tab = self.open_tab_with(&uri, false, other, tab.mode);
-        self.close_tab(&tab);
-        new_tab.refresh_label();
+        // The engines have separate storage. Keep the original form and history.
+        self.open_tab_with(&uri, false, other, tab.mode);
     }
 
     fn on_page_event(self: &Rc<Self>, tab: &Rc<Tab>, event: PageEvent) {
@@ -1365,14 +1386,40 @@ impl BrowserWindow {
                 _ => self.status.hide(),
             },
             PageEvent::OpenInNewTab(uri, background) => {
-                let engine = tab.engine().unwrap_or_default();
+                let engine = if tab.uri().starts_with("poezi://") {
+                    self.app.config.borrow().engine
+                } else {
+                    tab.engine().unwrap_or_default()
+                };
                 self.open_tab_with(&uri, background, engine, tab.mode);
+            }
+            PageEvent::InternalNavigation(uri, decision) => {
+                use webkit2gtk::PolicyDecisionExt;
+                if !self.use_chromium_from_internal(tab, &uri) {
+                    decision.use_();
+                    return;
+                }
+                decision.ignore();
+                // Finish the WebKit policy callback before removing its widget.
+                let (w, t) = (self.weak(), Rc::downgrade(tab));
+                let generation = tab.generation.get();
+                glib::idle_add_local_once(move || {
+                    if let (Some(w), Some(t)) = (w.upgrade(), t.upgrade()) {
+                        if t.generation.get() == generation && t.uri().starts_with("poezi://") {
+                            w.load_in_tab(&t, &uri);
+                        }
+                    }
+                });
             }
             PageEvent::Popup(page) => {
                 let new_tab = self.new_tab_shell(false, tab.mode);
+                new_tab.opener.replace(Rc::downgrade(tab));
                 self.connect_page(&new_tab, page.as_ref());
                 new_tab.attach(page);
                 new_tab.set_active(true);
+                if self.current_tab().is_some_and(|t| t.id == new_tab.id) {
+                    self.with_page(|p| p.widget().grab_focus());
+                }
                 self.update_toolbar();
             }
             PageEvent::Fullscreen(full) => {
@@ -1411,18 +1458,22 @@ impl BrowserWindow {
             PageEvent::Crashed(reason) => {
                 let w = Rc::downgrade(self);
                 let t = Rc::downgrade(tab);
+                let generation = tab.generation.get();
                 glib::idle_add_local_once(move || {
                     if let (Some(w), Some(t)) = (w.upgrade(), t.upgrade()) {
-                        w.handle_crash(&t, reason);
+                        if t.generation.get() == generation {
+                            w.handle_crash(&t, reason);
+                        }
                     }
                 });
             }
             PageEvent::CloseRequested => {
                 let w = Rc::downgrade(self);
                 let t = Rc::downgrade(tab);
+                let generation = tab.generation.get();
                 glib::idle_add_local_once(move || {
                     if let (Some(w), Some(t)) = (w.upgrade(), t.upgrade()) {
-                        if w.tabs.borrow().iter().any(|x| x.id == t.id) {
+                        if t.generation.get() == generation && w.tabs.borrow().iter().any(|x| x.id == t.id) {
                             w.close_tab(&t);
                         }
                     }
@@ -1433,15 +1484,18 @@ impl BrowserWindow {
 
     fn handle_crash(self: &Rc<Self>, tab: &Rc<Tab>, reason: String) {
         let is_current = self.current_tab().is_some_and(|t| t.id == tab.id);
-        let Some(page) = tab.page.borrow_mut().take() else { return };
+        let Some(page) = tab.detach() else { return };
         let uri = page.uri().filter(|u| !u.is_empty()).unwrap_or_else(|| tab.last_uri.borrow().clone());
-        crate::system::log_crash(&uri, &reason);
+        if tab.mode == Mode::Normal {
+            crate::system::log_crash(&uri, &reason, page.engine());
+        }
         *tab.snapshot.borrow_mut() = Some(Snapshot {
             uri,
             title: page.title().unwrap_or_else(|| tab.last_title.borrow().clone()),
             engine: page.engine(),
             state: page.save_state(),
         });
+        page.close();
         drop(page);
         let again = tab.crashed_at.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60));
         tab.crashed_at.set(Some(Instant::now()));
@@ -1479,17 +1533,44 @@ impl BrowserWindow {
 
     pub fn load_in_current(self: &Rc<Self>, uri: &str) {
         match self.current_tab() {
-            Some(tab) => {
-                if tab.is_sleeping() {
-                    self.wake(&tab);
-                }
-                if let Some(page) = tab.page.borrow().as_ref() {
-                    page.load_uri(uri);
-                    page.widget().grab_focus();
-                }
-            }
+            Some(tab) => self.load_in_tab(&tab, uri),
             None => {
                 self.open_tab(uri, false);
+            }
+        }
+    }
+
+    fn use_chromium_from_internal(&self, tab: &Tab, uri: &str) -> bool {
+        EngineKind::Chromium.available()
+            && from_internal_to_chromium(tab.mode, self.app.config.borrow().engine, &tab.uri(), uri)
+    }
+
+    fn load_in_tab(self: &Rc<Self>, tab: &Rc<Tab>, uri: &str) {
+        let engine = if self.use_chromium_from_internal(tab, uri) {
+            Some(EngineKind::Chromium)
+        } else if uri.starts_with("poezi://") && tab.engine() == Some(EngineKind::Chromium) {
+            Some(EngineKind::Webkit)
+        } else {
+            None
+        };
+        if let Some(engine) = engine {
+            let page = self.app.create_page(engine, tab.mode, uri);
+            if let Some(old) = tab.detach() {
+                old.close();
+            }
+            tab.snapshot.borrow_mut().take();
+            for child in tab.container.children() {
+                tab.container.remove(&child);
+            }
+            self.connect_page(tab, page.as_ref());
+            tab.attach(page);
+        } else if tab.is_sleeping() {
+            self.wake(tab);
+        }
+        if let Some(page) = tab.page.borrow().as_ref() {
+            page.load_uri(uri);
+            if self.current_tab().is_some_and(|current| current.id == tab.id) {
+                page.widget().grab_focus();
             }
         }
     }
@@ -1543,7 +1624,8 @@ impl BrowserWindow {
         self.entry.set_icon_tooltip_text(gtk::EntryIconPosition::Secondary, star_tip);
 
         let host = config::host_of(uri).unwrap_or_default();
-        let blocker_on = self.app.blocker_rules().is_some();
+        let blocker_on = self.app.blocker_rules().is_some()
+            && self.current_tab().and_then(|t| t.engine()) == Some(EngineKind::Webkit);
         let (shield, shield_tip) = if !web || !blocker_on {
             (None, None)
         } else if self.app.config.borrow().is_allowlisted(&host) {
@@ -1583,6 +1665,9 @@ impl BrowserWindow {
                 config.block_allowlist.push(host);
             }
             config.save();
+        }
+        for engine in self.app.engines() {
+            engine.refresh_filters();
         }
         self.update_entry_icons(&uri);
         self.with_page(|p| p.reload(false));
@@ -2216,7 +2301,16 @@ impl BrowserWindow {
             }
         }
         match mode {
-            Mode::Normal => self.mode_badge.hide(),
+            Mode::Normal => {
+                if let Some(engine) = self.current_tab().and_then(|t| t.engine()).filter(|_| EngineKind::Chromium.available()) {
+                    self.mode_badge.set_text(engine.label());
+                    self.mode_badge.style_context().remove_class("tor-badge");
+                    self.mode_badge.set_tooltip_text(Some("Aktive Browser-Engine. WebKit und Chromium haben getrennte Cookies und Anmeldungen."));
+                    self.mode_badge.show();
+                } else {
+                    self.mode_badge.hide();
+                }
+            }
             Mode::Private => {
                 self.mode_badge.set_text("Privat");
                 self.mode_badge.style_context().remove_class("tor-badge");
@@ -2276,7 +2370,7 @@ fn main_menu() -> gio::Menu {
     view.append(Some("Favoritenleiste ein/aus"), Some("win.toggle-favorites"));
     view.append(Some("Seitenleiste ein/aus"), Some("win.toggle-sidebar"));
     view.append(Some("Hintergrund-Tabs schlafen legen"), Some("win.sleep-tab"));
-    view.append(Some("Engine wechseln (WebKit ↔ Servo)"), Some("win.switch-engine"));
+    view.append(Some("In anderer Engine öffnen (neuer Tab)"), Some("win.switch-engine"));
     menu.append_section(None, &view);
 
     let misc = gio::Menu::new();
@@ -2288,4 +2382,21 @@ fn main_menu() -> gio::Menu {
     misc.append(Some("Über PoeziBrowse"), Some("win.about"));
     menu.append_section(None, &misc);
     menu
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EngineKind::*, Mode::*, from_internal_to_chromium};
+
+    #[test]
+    fn only_a_normal_internal_page_can_handoff_to_chromium() {
+        let home = "poezi://start";
+        let login = "https://login.example.org";
+        assert!(from_internal_to_chromium(Normal, Chromium, home, login));
+        assert!(!from_internal_to_chromium(Private, Chromium, home, login));
+        assert!(!from_internal_to_chromium(Tor, Chromium, "poezi://tor", login));
+        assert!(!from_internal_to_chromium(Normal, Webkit, home, login));
+        assert!(!from_internal_to_chromium(Normal, Chromium, home, "poezi://settings"));
+        assert!(!from_internal_to_chromium(Normal, Chromium, login, "https://example.org/complete"));
+    }
 }

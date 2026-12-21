@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -151,6 +151,13 @@ pub fn ensure_initialized() -> bool {
     if INITIALIZED.with(Cell::get) {
         return true;
     }
+    // CEF aborts the entire host process if its Linux profile singleton
+    // cannot even create a Unix socket. Let the caller use WebKit instead.
+    use gtk::gio::{Socket, SocketFamily, SocketProtocol, SocketType};
+    if let Err(error) = Socket::new(SocketFamily::Unix, SocketType::Stream, SocketProtocol::Default) {
+        eprintln!("poezibrowse: Chromium unavailable (Unix socket: {error}), using WebKit");
+        return false;
+    }
     register_api_version();
     let args = cef::args::Args::new();
     let mut app = PoeziApp::new();
@@ -201,6 +208,7 @@ pub fn shutdown() {
 }
 
 enum BridgeMsg {
+    RendererTerminated(i32),
     Log { method: String, url: String },
     Hold {
         method: String,
@@ -229,6 +237,8 @@ impl Bridge {
 struct Inner {
     sink: SinkSlot,
     browser: RefCell<Option<Browser>>,
+    closing: Cell<bool>,
+    pending_popups: RefCell<HashMap<i32, ChromiumPage>>,
     title: RefCell<Option<String>>,
     uri: RefCell<Option<String>>,
     loading: Cell<bool>,
@@ -249,6 +259,8 @@ impl Inner {
         Inner {
             sink: SinkSlot::default(),
             browser: RefCell::new(None),
+            closing: Cell::new(false),
+            pending_popups: RefCell::new(HashMap::new()),
             title: RefCell::new(None),
             uri: RefCell::new(None),
             loading: Cell::new(false),
@@ -303,6 +315,11 @@ fn drain_bridge(inner: &Rc<Inner>) {
     };
     for msg in msgs {
         match msg {
+            BridgeMsg::RendererTerminated(code) => {
+                if !inner.closing.get() {
+                    inner.sink.emit(PageEvent::Crashed(format!("Chromium, Fehler {code}")));
+                }
+            }
             BridgeMsg::Log { method, url } => {
                 inner.sink.emit(PageEvent::Request(crate::intercept::RequestRecord {
                     method,
@@ -339,27 +356,79 @@ fn drain_bridge(inner: &Rc<Inner>) {
 }
 
 fn try_load(inner: &Rc<Inner>) {
-    if !inner.mapped.get() {
+    if inner.closing.get() || !inner.mapped.get() {
         return;
     }
-    let borrow = inner.browser.borrow();
-    let Some(browser) = borrow.as_ref() else { return };
+    let Some(browser) = inner.browser.borrow().clone() else { return };
+    let Some(frame) = browser.main_frame() else { return };
     let uri = inner.pending_uri.borrow_mut().take();
     if let Some(uri) = uri {
-        if let Some(frame) = browser.main_frame() {
-            frame.load_url(Some(&CefString::from(uri.as_str())));
-        }
+        frame.load_url(Some(&CefString::from(uri.as_str())));
     }
 }
+
+type PopupSource = (std::rc::Weak<Inner>, i32);
 
 wrap_life_span_handler! {
     pub struct PoeziLifeSpan {
         inner: Rc<Inner>,
+        source: Option<PopupSource>,
     }
 
     impl LifeSpanHandler {
+        fn on_before_popup(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            popup_id: i32,
+            _target_url: Option<&CefString>,
+            _target_frame_name: Option<&CefString>,
+            _target_disposition: WindowOpenDisposition,
+            user_gesture: i32,
+            _popup_features: Option<&PopupFeatures>,
+            window_info: Option<&mut WindowInfo>,
+            client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra_info: Option<&mut Option<DictionaryValue>>,
+            _no_javascript_access: Option<&mut i32>,
+        ) -> i32 {
+            let (Some(info), Some(client)) = (window_info, client) else { return 1 };
+            if self.inner.closing.get() || user_gesture == 0 {
+                return 1;
+            }
+            // CEF defaults to the opener's client. Sharing it overwrites the
+            // opener's browser, address and drawing surface on the next callback.
+            // Let CEF perform the original navigation (including POST/window.opener).
+            let page = ChromiumPage::unattached(self.inner.zoom.get());
+            *info = windowless_info();
+            *client = Some(make_client(&page.inner, Some((Rc::downgrade(&self.inner), popup_id))));
+            self.inner.pending_popups.borrow_mut().insert(popup_id, page);
+            0
+        }
+
+        fn on_before_popup_aborted(&self, _browser: Option<&mut Browser>, popup_id: i32) {
+            self.inner.pending_popups.borrow_mut().remove(&popup_id);
+        }
+
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             let Some(browser) = browser else { return };
+            if let Some((source, id)) = &self.source {
+                let popup = source.upgrade().filter(|s| !s.closing.get()).and_then(|opener| {
+                    let page = opener.pending_popups.borrow_mut().remove(id)?;
+                    Some((opener, page))
+                });
+                if let Some((opener, page)) = popup {
+                    opener.sink.emit(PageEvent::Popup(Box::new(page)));
+                } else {
+                    self.inner.closing.set(true);
+                }
+            }
+            if self.inner.closing.get() {
+                if let Some(host) = browser.host() {
+                    host.close_browser(1);
+                }
+                return;
+            }
             self.inner.browser.replace(Some(browser.clone()));
             let level = self.inner.zoom.get();
             if (level - 1.0).abs() > f64::EPSILON {
@@ -370,6 +439,9 @@ wrap_life_span_handler! {
             if let Some(host) = browser.host() {
                 host.set_windowless_frame_rate(target_frame_rate());
                 host.was_hidden(if self.inner.mapped.get() { 0 } else { 1 });
+                if self.inner.area.borrow().as_ref().and_then(|w| w.upgrade()).is_some_and(|a| a.has_focus()) {
+                    host.set_focus(1);
+                }
                 host.was_resized();
             }
             try_load(&self.inner);
@@ -381,7 +453,11 @@ wrap_life_span_handler! {
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
             self.inner.browser.replace(None);
-            self.inner.sink.emit(PageEvent::CloseRequested);
+            self.inner.pending_popups.borrow_mut().clear();
+            // A programmatic close (e.g. sleeping a tab) is already handled by GTK.
+            if !self.inner.closing.replace(true) {
+                self.inner.sink.emit(PageEvent::CloseRequested);
+            }
         }
     }
 }
@@ -414,23 +490,15 @@ wrap_load_handler! {
         fn on_load_start(
             &self,
             _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             _transition_type: TransitionType,
         ) {
-            self.inner.sink.emit(PageEvent::Progress(0.1));
+            if frame.is_some_and(|f| f.is_main() != 0) {
+                self.inner.sink.emit(PageEvent::Progress(0.1));
+            }
         }
-
-        fn on_load_error(
-            &self,
-            _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
-            _error_code: Errorcode,
-            _error_text: Option<&CefString>,
-            _failed_url: Option<&CefString>,
-        ) {
-            self.inner.loading.set(false);
-            self.inner.sink.emit(PageEvent::LoadingChanged);
-        }
+        // Only on_loading_state_change owns the tab's loading state. An
+        // aborted redirect or a failed subframe does not finish the page.
     }
 }
 
@@ -448,9 +516,12 @@ wrap_display_handler! {
         fn on_address_change(
             &self,
             _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             url: Option<&CefString>,
         ) {
+            if !frame.is_some_and(|f| f.is_main() != 0) {
+                return;
+            }
             self.inner.uri.replace(cef_str(url));
             self.inner.sink.emit(PageEvent::UriChanged);
         }
@@ -637,6 +708,18 @@ wrap_request_handler! {
     }
 
     impl RequestHandler {
+        fn on_render_process_terminated(
+            &self,
+            _browser: Option<&mut Browser>,
+            _status: TerminationStatus,
+            error_code: i32,
+            _error_string: Option<&CefString>,
+        ) {
+            if let Ok(mut queue) = self.bridge.queue.lock() {
+                queue.push_back(BridgeMsg::RendererTerminated(error_code));
+            }
+        }
+
         fn resource_request_handler(
             &self,
             _browser: Option<&mut Browser>,
@@ -684,16 +767,24 @@ wrap_client! {
     }
 }
 
-fn spawn_browser(inner: &Rc<Inner>) {
-    let life = PoeziLifeSpan::new(inner.clone());
+fn make_client(inner: &Rc<Inner>, source: Option<PopupSource>) -> Client {
+    let life = PoeziLifeSpan::new(inner.clone(), source);
     let load = PoeziLoad::new(inner.clone());
     let display = PoeziDisplay::new(inner.clone());
     let render = PoeziRender::new(inner.clone());
     let request = PoeziRequest::new(inner.bridge.clone());
-    let mut client = PoeziClient::new(life, load, display, render, request);
+    PoeziClient::new(life, load, display, render, request)
+}
 
+fn windowless_info() -> WindowInfo {
     let mut window_info = WindowInfo::default().set_as_windowless(0);
     window_info.runtime_style = RuntimeStyle::ALLOY;
+    window_info
+}
+
+fn spawn_browser(inner: &Rc<Inner>) -> bool {
+    let mut client = make_client(inner, None);
+    let window_info = windowless_info();
     let browser_settings = BrowserSettings::default();
 
     cef::browser_host_create_browser(
@@ -703,7 +794,7 @@ fn spawn_browser(inner: &Rc<Inner>) {
         Some(&browser_settings),
         None,
         None,
-    );
+    ) != 0
 }
 
 fn mods_from_state(state: gdk::ModifierType) -> u32 {
@@ -766,14 +857,16 @@ pub struct ChromiumPage {
 }
 
 impl ChromiumPage {
-    pub fn new(uri: &str, zoom: f64, _accelerated: bool) -> Option<Box<dyn Page>> {
+    pub fn new(zoom: f64) -> Option<Box<dyn Page>> {
         if !ensure_initialized() {
             return None;
         }
+        let page = Self::unattached(zoom);
+        spawn_browser(&page.inner).then_some(Box::new(page))
+    }
+
+    fn unattached(zoom: f64) -> Self {
         let inner = Rc::new(Inner::new(zoom));
-        if !uri.is_empty() {
-            inner.pending_uri.replace(Some(uri.to_string()));
-        }
 
         let drain_weak = Rc::downgrade(&inner);
         glib::timeout_add_local(std::time::Duration::from_millis(15), move || match drain_weak.upgrade() {
@@ -947,6 +1040,21 @@ impl ChromiumPage {
             glib::Propagation::Proceed
         });
 
+        let focus_inner = inner.clone();
+        area.connect_focus_in_event(move |_, _| {
+            if let Some(host) = host_of(&focus_inner) {
+                host.set_focus(1);
+            }
+            glib::Propagation::Proceed
+        });
+        let focus_inner = inner.clone();
+        area.connect_focus_out_event(move |_, _| {
+            if let Some(host) = host_of(&focus_inner) {
+                host.set_focus(0);
+            }
+            glib::Propagation::Proceed
+        });
+
         let key_press_inner = inner.clone();
         area.connect_key_press_event(move |_area, ev| {
             send_key(&key_press_inner, ev, false);
@@ -959,8 +1067,7 @@ impl ChromiumPage {
             glib::Propagation::Stop
         });
 
-        spawn_browser(&inner);
-        Some(Box::new(ChromiumPage { area, inner, find_last: RefCell::new(String::new()), muted: std::cell::Cell::new(false) }))
+        ChromiumPage { area, inner, find_last: RefCell::new(String::new()), muted: Cell::new(false) }
     }
 
     fn with_browser<R>(&self, f: impl FnOnce(&Browser) -> R) -> Option<R> {
@@ -994,22 +1101,30 @@ fn send_key(inner: &Rc<Inner>, ev: &gdk::EventKey, release: bool) {
     event.type_ = KeyEventType::RAWKEYDOWN;
     host.send_key_event(Some(&event));
 
-    if let Some(ch) = keyval.to_unicode() {
-        if !ch.is_control() {
-            let mut units = [0u16; 2];
-            for unit in ch.encode_utf16(&mut units).iter() {
-                let mut char_event = KeyEvent {
-                    modifiers,
-                    windows_key_code: *unit as i32,
-                    native_key_code: native,
-                    character: *unit,
-                    unmodified_character: *unit,
-                    ..Default::default()
-                };
-                char_event.type_ = KeyEventType::CHAR;
-                host.send_key_event(Some(&char_event));
-            }
+    // Blink expects a carriage-return CHAR in addition to RAWKEYDOWN to
+    // activate the default submit button in a text field.
+    if let Some(ch) = key_character(&keyval) {
+        let mut units = [0u16; 2];
+        for unit in ch.encode_utf16(&mut units).iter() {
+            let mut char_event = KeyEvent {
+                modifiers,
+                windows_key_code: *unit as i32,
+                native_key_code: native,
+                character: *unit,
+                unmodified_character: *unit,
+                ..Default::default()
+            };
+            char_event.type_ = KeyEventType::CHAR;
+            host.send_key_event(Some(&char_event));
         }
+    }
+}
+
+fn key_character(key: &gdk::keys::Key) -> Option<char> {
+    use gdk::keys::constants as k;
+    match *key {
+        k::Return | k::KP_Enter | k::ISO_Enter => Some('\r'),
+        _ => key.to_unicode().filter(|c| !c.is_control()),
     }
 }
 
@@ -1042,6 +1157,7 @@ impl Page for ChromiumPage {
     }
 
     fn stop(&self) {
+        self.inner.pending_uri.borrow_mut().take();
         self.with_browser(Browser::stop_load);
     }
 
@@ -1054,7 +1170,7 @@ impl Page for ChromiumPage {
     }
 
     fn uri(&self) -> Option<String> {
-        self.inner.uri.borrow().clone()
+        self.inner.pending_uri.borrow().clone().or_else(|| self.inner.uri.borrow().clone())
     }
 
     fn title(&self) -> Option<String> {
@@ -1070,7 +1186,7 @@ impl Page for ChromiumPage {
     }
 
     fn is_loading(&self) -> bool {
-        self.inner.loading.get()
+        self.inner.loading.get() || self.inner.pending_uri.borrow().is_some()
     }
 
     fn zoom(&self) -> f64 {
@@ -1148,10 +1264,49 @@ impl Page for ChromiumPage {
     }
 
     fn close(&self) {
+        if self.inner.closing.replace(true) {
+            return;
+        }
+        self.inner.pending_uri.borrow_mut().take();
         self.with_browser(|browser| {
             if let Some(host) = browser.host() {
                 host.close_browser(1);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gdk::keys::constants as key;
+
+    #[test]
+    fn form_keys_send_enter_but_not_other_control_characters() {
+        for enter in [key::Return, key::KP_Enter, key::ISO_Enter] {
+            assert_eq!(key_character(&enter), Some('\r'));
+        }
+        assert_eq!(key_character(&key::a), Some('a'));
+        assert_eq!(key_character(&key::Tab), None);
+        assert_eq!(key_character(&key::Escape), None);
+        assert_eq!(key_character(&key::BackSpace), None);
+    }
+
+    #[test]
+    fn renderer_failure_reaches_only_live_tabs() {
+        let inner = Rc::new(Inner::new(1.0));
+        let crashes = Rc::new(Cell::new(0));
+        let count = crashes.clone();
+        inner.sink.set(Rc::new(move |event| {
+            if matches!(event, PageEvent::Crashed(_)) {
+                count.set(count.get() + 1);
+            }
+        }));
+        for closing in [false, true] {
+            inner.closing.set(closing);
+            inner.bridge.queue.lock().unwrap().push_back(BridgeMsg::RendererTerminated(1));
+            drain_bridge(&inner);
+            assert_eq!(crashes.get(), 1);
+        }
     }
 }
