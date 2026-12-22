@@ -38,6 +38,9 @@ class Site(BaseHTTPRequestHandler):
         elif self.path == "/local":
             self.reply("""<title>Local page</title>
                 <script>setTimeout(() => window.close(), 100)</script>""")
+        elif self.path == "/listen?source=copy":
+            self.server.listen_host = self.headers.get("Host")
+            self.reply("<title>Listen address opened</title>")
         elif self.path == "/frame":
             self.reply("<title>Frame</title>Embedded content")
         elif self.path == "/done":
@@ -111,6 +114,11 @@ def exercise(browser, site, expected_engine, direct):
     wait_for(lambda: ("GET", "/local") in site.requests, "manual localhost navigation")
     time.sleep(0.65)
     assert "Local page" in xdo("getwindowname", window), "a normal tab must stay open"
+    xdo("key", "ctrl+l")
+    xdo("type", f"0.0.0.0:{site.server_port}/listen?source=copy")
+    xdo("key", "Return")
+    wait_for(lambda: "Listen address opened" in xdo("getwindowname", window), "typed listen address")
+    assert site.listen_host == f"127.0.0.1:{site.server_port}"
 
 
 def main():
@@ -128,6 +136,7 @@ def main():
         config.mkdir(parents=True)
         (config / "config.toml").write_text(f"""
 engine = "{args.engine}"
+https_only = true
 restore_session = false
 hardware_acceleration = false
 block_ads = false

@@ -293,9 +293,10 @@ pub fn log_crash(uri: &str, reason: &str, engine: config::EngineKind) {
     }
 }
 
-pub fn webkit_update_command() -> &'static str {
-    match family() {
-        Family::Arch => "sudo pacman -S webkit2gtk-4.1",
+fn webkit_update_command(family: Family, id: &str) -> &'static str {
+    match family {
+        Family::Arch if id == "garuda" => "garuda-update",
+        Family::Arch => "sudo pacman -Syu",
         Family::Debian => "sudo apt install --only-upgrade libwebkit2gtk-4.1-0",
         Family::Fedora => "sudo dnf upgrade webkit2gtk4.1",
         Family::Suse => "sudo zypper update libwebkit2gtk-4_1-0",
@@ -341,7 +342,30 @@ pub fn webkit_advice(installed: (u32, u32, u32), releases: &[(u32, u32, u32)]) -
     (newest.0 == installed.0 && newest.1 >= installed.1 + 4).then(|| format!("{}.{}.{}", newest.0, newest.1, newest.2))
 }
 
-pub fn webkit_update_check() -> Option<String> {
+fn arch_webkit_candidate(output: &str) -> Option<&str> {
+    output.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let (Some("webkit2gtk-4.1"), Some(old), Some("->"), Some(new)) =
+            (parts.next(), parts.next(), parts.next(), parts.next()) else { return None };
+        (old != new && parts.next().is_none()).then_some(new)
+    })
+}
+
+pub fn webkit_update_check() -> Option<(String, &'static str)> {
+    let family = family();
+    let command = webkit_update_command(family, &os_release().0);
+    if family == Family::Arch {
+        // Read the local sync database only. Never refresh it or install packages.
+        let result = std::process::Command::new("/usr/bin/pacman")
+            .args(["-Qu", "--color", "never", "webkit2gtk-4.1"])
+            .env("LC_ALL", "C")
+            .output().ok()?;
+        if !result.status.success() { return None; }
+        let candidate = arch_webkit_candidate(std::str::from_utf8(&result.stdout).ok()?)?;
+        return Some((format!(
+            "Laut lokaler Paketliste ist webkit2gtk-4.1 {candidate} verfügbar. Der Befehl „{command}“ aktualisiert das gesamte System."
+        ), command));
+    }
     let cache = config::cache_dir().join("webkit-releases.html");
     let fresh = std::fs::metadata(&cache)
         .and_then(|m| m.modified())
@@ -355,7 +379,11 @@ pub fn webkit_update_check() -> Option<String> {
         let _ = config::write_private(&cache, html.as_bytes());
         html
     };
-    webkit_advice(installed_webkit(), &parse_releases(&html))
+    let newer = webkit_advice(installed_webkit(), &parse_releases(&html))?;
+    Some((format!(
+        "WebKitGTK {newer} wurde veröffentlicht. Du verwendest {}. Deine Distribution kann Updates später oder unter einer anderen Versionsnummer anbieten. {command}",
+        webkit_version()
+    ), command))
 }
 
 pub fn webkit_version() -> String {
@@ -440,6 +468,17 @@ pub fn diagnose() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arch_updates_only_when_a_package_is_offered() {
+        assert_eq!(arch_webkit_candidate(""), None);
+        assert_eq!(arch_webkit_candidate("webkit2gtk-4.1 2.54.4-1 -> 2.54.4-1"), None);
+        assert_eq!(arch_webkit_candidate("webkit2gtk-4.1 2.54.4-1 -> 2.54.5-1 [ignored]"), None);
+        assert_eq!(arch_webkit_candidate("webkitgtk-6.0 2.54.4-1 -> 2.54.5-1"), None);
+        assert_eq!(arch_webkit_candidate("webkit2gtk-4.1 2.54.4-1 -> 2.54.5-1\n"), Some("2.54.5-1"));
+        assert_eq!(webkit_update_command(Family::Arch, "garuda"), "garuda-update");
+        assert_eq!(webkit_update_command(Family::Arch, "arch"), "sudo pacman -Syu");
+    }
 
     #[test]
     fn icons_are_valid_svg() {

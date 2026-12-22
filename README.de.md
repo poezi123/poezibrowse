@@ -1,11 +1,11 @@
 <p align="center"><img src="packaging/linux/io.github.poezi123.PoeziBrowse.svg" width="64" alt="PoeziBrowse"></p>
 
-## PoeziBrowse 0.10.1 für Garuda und Arch Linux
+## PoeziBrowse 0.10.2 für Linux x86_64
 
-Paket und Befehl heißen `poezibrowse`. Diese Version verwendet das bestehende PoeziBrowse-Profil unter `~/.config/poezibrowse`, `~/.local/share/poezibrowse` und `~/.cache/poezibrowse`. Die separate Testversion behält ihr eigenes Profil.
+Auf Garuda und Arch heißen Paket und Befehl `poezibrowse`. Diese Version verwendet das bestehende PoeziBrowse-Profil unter `~/.config/poezibrowse`, `~/.local/share/poezibrowse` und `~/.cache/poezibrowse`. Die separate Testversion behält ihr eigenes Profil.
 
 ```sh
-sudo pacman -U ./poezibrowse-0.10.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./poezibrowse-0.10.2-1-x86_64.pkg.tar.zst
 poezibrowse
 ```
 
@@ -22,6 +22,14 @@ Unter **Einstellungen → Design** zwischen A · Kompakt, B · Glas (Vorgabe), C
 - WebKit ist voreingestellt. Die optionale Chromium-Engine fordert die Linux-Sandbox an. Schlägt die Vorprüfung fehl, öffnet PoeziBrowse die Seite in WebKit.
 
 Quellcode und Build-Dateien liegen nach der Installation in `/usr/share/doc/poezibrowse/Quellcode.tar.gz`. Für die Installation ist kein Patch nötig. Zum Bauen aus diesem Checkout im Verzeichnis `packaging/arch` den Befehl `makepkg -si` ausführen. Für lokale Prüfungen siehe `tests/navigation_smoke.py`, `tests/tor_offline.py` und `tests/interaction_bench.py`.
+
+### Neu in 0.10.2
+
+Bei manueller Eingabe wird `0.0.0.0:8030` zu `http://127.0.0.1:8030` und `[::]:8030` zu `http://[::1]:8030`. Ein ausdrücklich eingegebenes `https://` bleibt erhalten. Das gilt für normale und private Tabs. Tor blockiert lokale Ziele weiterhin. Ein blockierter eingebetteter Inhalt ersetzt die offene Seite im Tor-Tab nicht mehr durch die Startseite.
+
+Alle fünf Designs zeigen die RAM-Schätzung. Beim Schließen wird der Tab stummgeschaltet und die Seite entladen. Berechtigungen gelten zunächst einmalig. Beim Speichern zählen Protokoll, Host und Port. Früher nur für einen Host erteilte Freigaben müssen erneut bestätigt werden.
+
+Für Garuda und Arch richtet sich der WebKit-Hinweis nach der lokalen Pacman-Paketliste. Der Browser führt keine Systemupdates aus. Unter Debian 13, Ubuntu 24.04 und Linux Mint 22 mit `sudo apt install ./poezibrowse_0.10.2_amd64.deb` installieren. Für das allgemeine Archiv gibt es eine [Installationsanleitung](packaging/release/README.md).
 
 ---
 

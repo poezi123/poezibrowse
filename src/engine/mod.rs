@@ -90,6 +90,10 @@ impl SinkSlot {
         *self.0.borrow_mut() = Some(sink);
     }
 
+    pub fn clear(&self) {
+        self.0.borrow_mut().take();
+    }
+
     pub fn emit(&self, event: PageEvent) {
         let sink = self.0.borrow().clone();
         if let Some(sink) = sink {

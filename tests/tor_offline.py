@@ -54,7 +54,8 @@ remember_logins=true
                 xdo("windowfocus", window)
                 time.sleep(0.9)
                 assert not xdo("search", "--all", "--onlyvisible", "--pid", str(browser.pid), "--name", "Passwortmanager")
-                for target in [f"http://localhost:{site.server_port}/local", "poezi://settings", "poezi://history"]:
+                for target in [f"http://localhost:{site.server_port}/local", f"0.0.0.0:{site.server_port}/local",
+                               f"[::]:{site.server_port}/local", "poezi://settings", "poezi://history"]:
                     xdo("key", "ctrl+l")
                     xdo("type", target)
                     xdo("key", "Return")

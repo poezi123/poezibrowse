@@ -1081,16 +1081,17 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
             format!("<input type=\"checkbox\" name=\"malware_protection\"{}>", checked(c.malware_protection)),
         ),
         row(
-            "Warnen, wenn WebKit veraltet ist",
-            &format!(
-                "Prüft einmal am Tag auf webkitgtk.org, ob es für deine Engine (WebKitGTK {}) Sicherheitsupdates gibt",
-                crate::system::webkit_version()
-            ),
+            "WebKit-Updates anzeigen",
+            &if crate::system::family() == crate::system::Family::Arch {
+                format!("Prüft die lokale Pacman-Paketliste beim Start. WebKitGTK {} ist geladen.", crate::system::webkit_version())
+            } else {
+                format!("Vergleicht WebKitGTK {} einmal täglich mit den Veröffentlichungen auf webkitgtk.org. Die Paketversion kann abweichen.", crate::system::webkit_version())
+            },
             format!("<input type=\"checkbox\" name=\"webkit_update_check\"{}>", checked(c.webkit_update_check)),
         ),
         row(
             "Website-Berechtigungen merken",
-            "Kamera, Mikrofon, Standort und Benachrichtigungen pro Seite merken statt jedes Mal zu fragen",
+            "Kamera, Mikrofon, Standort und Benachrichtigungen nur auf Wunsch pro Protokoll, Host und Port speichern",
             format!("<input type=\"checkbox\" name=\"remember_permissions\"{}>", checked(c.remember_permissions)),
         ),
     ];

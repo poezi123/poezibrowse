@@ -46,3 +46,21 @@ body.anim .design-grid label,body.anim .tone,body.anim .color-preview,body.anim 
 body.anim .design-grid label:hover,body.anim .tone:hover {transform:translateY(-3px)}
 body.anim .design-grid input:checked,body.anim .tone[aria-pressed=true] i {animation:pb-select var(--motion) ease-out}
 @keyframes pb-select {from {transform:scale(.85)} 65% {transform:scale(1.05)} to {transform:none}}
+
+@media (prefers-reduced-motion: no-preference) {
+  body.anim .settings-nav .chip, body.anim .save-bar button, body.anim .design-grid .sample {
+    transition: transform var(--motion) ease, background-color var(--motion) ease, color var(--motion) ease;
+  }
+  body.anim .settings-nav .chip:hover, body.anim .save-bar button:hover { transform:translateY(-2px); }
+  body.anim .settings-nav .chip:active, body.anim .save-bar button:active { transform:scale(.96); }
+  body.anim .design-grid label:has(input:checked) .sample { animation:pb-choice var(--motion) ease-out; }
+  body.anim .settings-nav .chip.active { animation:pb-choice var(--motion) ease-out; }
+  body.anim .row:nth-child(-n+6) { animation:pb-row var(--motion) ease-out backwards; }
+  body.anim .row:nth-child(2) { animation-delay:calc(var(--motion)*.1); }
+  body.anim .row:nth-child(3) { animation-delay:calc(var(--motion)*.2); }
+  body.anim .row:nth-child(4) { animation-delay:calc(var(--motion)*.3); }
+  body.anim .row:nth-child(5) { animation-delay:calc(var(--motion)*.4); }
+  body.anim .row:nth-child(6) { animation-delay:calc(var(--motion)*.5); }
+}
+@keyframes pb-choice { from { transform:scale(.95); } 70% { transform:scale(1.02); } to { transform:none; } }
+@keyframes pb-row { from { opacity:.45; transform:translateX(-7px); } to { opacity:1; transform:none; } }

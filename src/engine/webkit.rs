@@ -744,10 +744,9 @@ impl WebKitPage {
                     .map(|u| u.to_string())
                     .unwrap_or_default();
                 if tor && !tor_navigation_allowed(&target, engine.upgrade().is_some_and(|e| e.tor.status().ready())) {
+                    // This callback also handles subframes. Reject only the
+                    // pending action, never navigate the whole tab from here.
                     decision.ignore();
-                    if kind == PolicyDecisionType::NavigationAction && !view.uri().is_some_and(|u| u.starts_with("poezi://tor")) {
-                        view.load_uri("poezi://tor");
-                    }
                     return true;
                 }
                 if let Some(nonce) = target.strip_prefix("poezi-certificate:") {
@@ -1005,6 +1004,10 @@ fn show_certificate_error(view: &WebView, uri: &str, flags: gtk::gio::TlsCertifi
     view.load_alternate_html(&html, uri, None);
 }
 
+fn tor_needs_start_page(current: Option<&str>) -> bool {
+    matches!(current, None | Some("" | "about:blank"))
+}
+
 fn tor_navigation_allowed(uri: &str, ready: bool) -> bool {
     if matches!(uri, "poezi://tor" | "poezi://tor/" | "about:blank") { return true; }
     if !ready { return false; }
@@ -1170,14 +1173,39 @@ fn decide_policy(sink: &SinkSlot, view: &WebView, decision: &PolicyDecision, kin
 
 #[derive(Clone)]
 pub struct PermissionStore {
+    pub enabled: Rc<dyn Fn() -> bool>,
     pub get: Rc<dyn Fn(&str, PermissionKind) -> Option<bool>>,
     pub set: Rc<dyn Fn(&str, PermissionKind, bool)>,
 }
 
+fn permission_origin(uri: &str) -> Option<String> {
+    let url = url::Url::parse(uri).ok()?;
+    let host = url.host_str()?;
+    if !(url.scheme() == "https" || (url.scheme() == "http" && config::is_loopback(host))) {
+        return None;
+    }
+    Some(url.origin().ascii_serialization())
+}
+
+fn visible_permission_origin(view: &WebView) -> Option<String> {
+    if !view.is_mapped() {
+        return None;
+    }
+    let origin = permission_origin(&view.uri()?)?;
+    if origin.starts_with("https://") && !view.tls_info().is_some_and(|(_, flags)| flags.is_empty()) {
+        return None;
+    }
+    Some(origin)
+}
+
 fn handle_permission(view: &WebView, request: &PermissionRequest, mode: Mode, store: Option<PermissionStore>) -> bool {
     use webkit2gtk::{GeolocationPermissionRequest, NotificationPermissionRequest, PermissionRequestExt, PointerLockPermissionRequest, UserMediaPermissionRequest};
+    if mode == Mode::Tor || !view.is_mapped() {
+        request.deny();
+        return true;
+    }
     if request.is::<PointerLockPermissionRequest>() {
-        request.allow();
+        if view.has_focus() { request.allow(); } else { request.deny(); }
         return true;
     }
     let kind = if let Some(media) = request.downcast_ref::<UserMediaPermissionRequest>() {
@@ -1185,7 +1213,8 @@ fn handle_permission(view: &WebView, request: &PermissionRequest, mode: Mode, st
         match (media.is_for_audio_device(), media.is_for_video_device()) {
             (true, true) => PermissionKind::CameraMicrophone,
             (false, true) => PermissionKind::Camera,
-            _ => PermissionKind::Microphone,
+            (true, false) => PermissionKind::Microphone,
+            (false, false) => { request.deny(); return true; }
         }
     } else if request.is::<GeolocationPermissionRequest>() {
         PermissionKind::Location
@@ -1195,13 +1224,12 @@ fn handle_permission(view: &WebView, request: &PermissionRequest, mode: Mode, st
         request.deny();
         return true;
     };
-    if mode == Mode::Tor {
+    let Some(origin) = visible_permission_origin(view) else {
         request.deny();
         return true;
-    }
-    let host = view.uri().and_then(|u| config::host_of(&u)).unwrap_or_default();
-    let store = store.filter(|_| mode == Mode::Normal && !host.is_empty());
-    if let Some(allow) = store.as_ref().and_then(|s| (s.get)(&host, kind)) {
+    };
+    let store = store.filter(|s| mode == Mode::Normal && (s.enabled)());
+    if let Some(allow) = store.as_ref().and_then(|s| (s.get)(&origin, kind)) {
         if allow {
             request.allow();
         } else {
@@ -1215,25 +1243,44 @@ fn handle_permission(view: &WebView, request: &PermissionRequest, mode: Mode, st
         gtk::DialogFlags::DESTROY_WITH_PARENT,
         gtk::MessageType::Question,
         gtk::ButtonsType::None,
-        &format!("{host} möchte {} nutzen.", kind.label()),
+        &format!("{origin} möchte {} nutzen.", kind.label()),
     );
     let remember = gtk::CheckButton::with_label("Entscheidung für diese Seite merken");
-    remember.set_active(true);
+    remember.set_active(false);
     if store.is_some() {
         dialog.message_area().downcast::<gtk::Box>().ok().inspect(|area| area.pack_start(&remember, false, false, 6));
     }
     dialog.add_buttons(&[("Ablehnen", gtk::ResponseType::Reject), ("Erlauben", gtk::ResponseType::Accept)]);
+    dialog.set_default_response(gtk::ResponseType::Reject);
+    let weak_dialog = dialog.downgrade();
+    let unmap = view.connect_unmap(move |_| {
+        if let Some(dialog) = weak_dialog.upgrade() { dialog.response(gtk::ResponseType::Cancel); }
+    });
+    let weak_dialog = dialog.downgrade();
+    let load = view.connect_load_changed(move |_, event| {
+        if event == LoadEvent::Started {
+            if let Some(dialog) = weak_dialog.upgrade() { dialog.response(gtk::ResponseType::Cancel); }
+        }
+    });
+    let handlers = RefCell::new(Some((unmap, load)));
+    let weak_view = view.downgrade();
     let request = request.clone();
     dialog.connect_response(move |d, response| {
-        let allow = response == gtk::ResponseType::Accept;
+        let Some((unmap, load)) = handlers.take() else { return };
+        let current = weak_view.upgrade().is_some_and(|view| {
+            view.disconnect(unmap);
+            view.disconnect(load);
+            visible_permission_origin(&view).as_deref() == Some(origin.as_str())
+        });
+        let allow = current && response == gtk::ResponseType::Accept;
         if allow {
             request.allow();
         } else {
             request.deny();
         }
-        if remember.is_active() && matches!(response, gtk::ResponseType::Accept | gtk::ResponseType::Reject) {
+        if current && remember.is_active() && matches!(response, gtk::ResponseType::Accept | gtk::ResponseType::Reject) {
             if let Some(store) = &store {
-                (store.set)(&host, kind, allow);
+                (store.set)(&origin, kind, allow);
             }
         }
         d.close();
@@ -1421,7 +1468,11 @@ impl Page for PageHandle {
     fn load_uri(&self, uri: &str) {
         let engine = &self.0.engine;
         if engine.mode == Mode::Tor && !tor_navigation_allowed(uri, engine.tor.status().ready()) {
-            self.0.view.load_uri("poezi://tor");
+            if tor_needs_start_page(self.0.view.uri().as_deref()) {
+                self.0.view.load_uri("poezi://tor");
+            } else {
+                self.0.sink.emit(PageEvent::NavigationStateChanged);
+            }
             return;
         }
         engine.update_blocking(&self.0.content_manager, uri);
@@ -1543,13 +1594,45 @@ impl Page for PageHandle {
         self.0.restore_state(state)
     }
     fn close(&self) {
-        self.0.view.stop_loading();
+        // A retained WebView can keep playing after it is unparented. Silence
+        // this view immediately, then unload its document, including subframes.
+        // Other tabs may share its web process.
+        self.0.sink.clear();
+        let view = &self.0.view;
+        view.set_is_muted(true);
+        view.stop_loading();
+        if view.uri().is_some_and(|uri| uri != "about:blank") {
+            view.load_uri("about:blank");
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{is_local_host, may_reopen_as_get, needs_https, site_key, upgrade_to_https};
+
+    #[test]
+    fn existing_tor_pages_survive_a_denied_navigation() {
+        for uri in [Some("https://example.org/"), Some("poezi://tor"), Some("http://example.onion/")] {
+            assert!(!super::tor_needs_start_page(uri));
+        }
+        assert!(super::tor_needs_start_page(None));
+        assert!(super::tor_needs_start_page(Some("about:blank")));
+        assert!(!super::tor_navigation_allowed("http://0.0.0.0:8030", true));
+        assert!(!super::tor_navigation_allowed("http://[::]:8030", true));
+    }
+
+    #[test]
+    fn permissions_distinguish_scheme_host_and_port() {
+        use super::permission_origin;
+        assert_eq!(permission_origin("https://EXAMPLE.org:443/a?q=1").as_deref(), Some("https://example.org"));
+        assert_eq!(permission_origin("http://localhost:8030/x").as_deref(), Some("http://localhost:8030"));
+        assert_ne!(permission_origin("https://example.org"), permission_origin("https://example.org:8443"));
+        assert_ne!(permission_origin("https://localhost"), permission_origin("http://localhost"));
+        for uri in ["http://example.org", "file:///tmp/test", "poezi://start", "about:blank"] {
+            assert_eq!(permission_origin(uri), None);
+        }
+    }
 
     #[test]
     fn tor_waits_for_connection_and_separates_local_pages() {

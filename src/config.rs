@@ -594,7 +594,13 @@ impl Config {
     }
 
     pub fn permission(&self, host: &str, kind: PermissionKind) -> Option<bool> {
-        self.permissions.iter().find(|p| p.host == host && p.kind == kind).map(|p| p.allow)
+        let exact = self.permissions.iter().find(|p| p.host == host && p.kind == kind);
+        exact.map(|p| p.allow).or_else(|| {
+            // Older versions saved host-only rules. Keep denials, but ask
+            // again before granting access for a specific scheme and port.
+            let legacy = host_of(host)?;
+            self.permissions.iter().any(|p| p.host == legacy && p.kind == kind && !p.allow).then_some(false)
+        })
     }
 
     pub fn set_permission(&mut self, host: &str, kind: PermissionKind, allow: bool) {
@@ -725,11 +731,44 @@ pub fn url_decode(s: &str) -> String {
 pub const TOR_SEARCH: &str = "https://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/?q={}";
 
 pub fn resolve_input_for(input: &str, config: &Config, mode: Mode) -> String {
+    // Only the address bar may translate a copied server listen address.
+    // Page links, redirects, configured homepages and Tor keep their own policy.
+    if mode != Mode::Tor {
+        if let Some(local) = typed_listen_address(input.trim()) {
+            return local;
+        }
+    }
     let resolved = resolve_input(input, config);
     if mode == Mode::Tor && resolved == config.search_url(input.trim()) && !input.trim().is_empty() {
         return TOR_SEARCH.replace("{}", &url_encode(input.trim()));
     }
     resolved
+}
+
+fn typed_listen_address(input: &str) -> Option<String> {
+    if input.contains(char::is_whitespace) || input.contains('\\') {
+        return None;
+    }
+    let (scheme, rest) = if input.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) {
+        ("https", &input[8..])
+    } else if input.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://")) {
+        ("http", &input[7..])
+    } else {
+        ("http", input)
+    };
+    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let (host, suffix) = if let Some(s) = authority.strip_prefix("0.0.0.0") {
+        ("127.0.0.1", s)
+    } else {
+        ("[::1]", authority.strip_prefix("[::]")?)
+    };
+    if !suffix.is_empty() {
+        let port = suffix.strip_prefix(':')?;
+        if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().ok()? == 0 {
+            return None;
+        }
+    }
+    Some(format!("{scheme}://{host}{suffix}{tail}"))
 }
 
 pub fn is_loopback(host: &str) -> bool {
@@ -800,6 +839,49 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn legacy_permissions_never_auto_grant_a_new_origin() {
+        let mut c = Config::default();
+        c.set_permission("example.org", PermissionKind::Camera, true);
+        c.set_permission("example.org", PermissionKind::Location, false);
+        assert_eq!(c.permission("https://example.org", PermissionKind::Camera), None);
+        assert_eq!(c.permission("https://example.org", PermissionKind::Location), Some(false));
+        c.set_permission("https://example.org", PermissionKind::Camera, true);
+        assert_eq!(c.permission("https://example.org", PermissionKind::Camera), Some(true));
+        assert_eq!(c.permission("https://example.org:8443", PermissionKind::Camera), None);
+    }
+
+    #[test]
+    fn typed_listen_addresses_use_the_matching_loopback() {
+        let c = Config { https_only: true, ..Config::default() };
+        for mode in [Mode::Normal, Mode::Private] {
+            for (typed, expected) in [
+                ("0.0.0.0:8030", "http://127.0.0.1:8030"),
+                (" http://0.0.0.0:8030/a?q=b#c ", "http://127.0.0.1:8030/a?q=b#c"),
+                ("HTTPS://0.0.0.0:8030/", "https://127.0.0.1:8030/"),
+                ("[::]:8030/foo", "http://[::1]:8030/foo"),
+                ("https://[::]/", "https://[::1]/"),
+                ("localhost:8030", "http://localhost:8030"),
+            ] {
+                assert_eq!(resolve_input_for(typed, &c, mode), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn listen_address_shortcut_is_limited_to_explicit_hosts_and_non_tor_input() {
+        let c = Config::default();
+        for input in ["0.0.0.0.example", "0.0.0.0@host.invalid", "0.0.0.0:8030@host.invalid",
+                      "0.0.0.0:65536", "0.0.0.0:0", "[::]:", "find 0.0.0.0:8030",
+                      "file://0.0.0.0/page", "https://example.org/?url=http://0.0.0.0:8030"] {
+            assert_eq!(typed_listen_address(input), None);
+        }
+        for input in ["0.0.0.0:8030", "http://0.0.0.0:8030", "[::]:8030"] {
+            assert_eq!(resolve_input_for(input, &c, Mode::Tor), resolve_input(input, &c));
+        }
+        assert_eq!(resolve_input("http://0.0.0.0:8030", &c), "http://0.0.0.0:8030");
+    }
 
     #[test]
     fn loopback_urls_keep_their_port_and_path() {

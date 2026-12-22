@@ -437,6 +437,7 @@ wrap_life_span_handler! {
             }
             if self.inner.closing.get() {
                 if let Some(host) = browser.host() {
+                    host.set_audio_muted(1);
                     host.close_browser(1);
                 }
                 return;
@@ -1287,9 +1288,12 @@ impl Page for ChromiumPage {
         if self.inner.closing.replace(true) {
             return;
         }
+        self.inner.sink.clear();
         self.inner.pending_uri.borrow_mut().take();
         self.with_browser(|browser| {
             if let Some(host) = browser.host() {
+                host.set_audio_muted(1);
+                browser.stop_load();
                 host.close_browser(1);
             }
         });

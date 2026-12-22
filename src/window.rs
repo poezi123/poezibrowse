@@ -220,9 +220,9 @@ impl BrowserWindow {
             .propagate_natural_width(true)
             .build();
         strip_scroll.add(&tabs_box);
-        let ram_label = gtk::Label::new(None);
+        let ram_label = gtk::Label::new(Some("RAM …"));
         ram_label.style_context().add_class("ram-label");
-        ram_label.set_tooltip_text(Some("Arbeitsspeicher von PoeziBrowse insgesamt (alle Prozesse)"));
+        ram_label.set_tooltip_text(Some("Geschätzter Arbeitsspeicher von PoeziBrowse einschließlich Unterprozessen"));
         let split_exit = gtk::Button::with_label("⊟ Teilen beenden");
         split_exit.set_relief(gtk::ReliefStyle::None);
         split_exit.set_tooltip_text(Some("Geteilte Ansicht beenden"));
@@ -768,11 +768,15 @@ impl BrowserWindow {
                 split.set_position(total * 3 / 5);
             }
         }
+        let opening = !self.dock.is_visible();
         self.dock.set_visible(true);
         self.dock.show();
         self.dock_stack.show();
         if let Some(child) = self.dock_stack.visible_child() {
             child.show();
+        }
+        if opening {
+            self.fade_in(&self.dock);
         }
     }
 
@@ -1263,6 +1267,14 @@ impl BrowserWindow {
         self.tabs.borrow().iter().find(|t| t.container.upcast_ref::<gtk::Widget>() == widget).cloned()
     }
 
+    pub fn close_pages(&self) {
+        for tab in self.tabs() {
+            if let Some(page) = tab.detach() {
+                page.close();
+            }
+        }
+    }
+
     pub fn close_tab(self: &Rc<Self>, tab: &Rc<Tab>) {
         if self.split_contains(tab.id) {
             self.exit_split();
@@ -1349,6 +1361,7 @@ impl BrowserWindow {
         bx.pack_start(&label, false, false, 0);
         bx.pack_start(&button, false, false, 0);
         bx.show_all();
+        self.fade_in(&bx);
         tab.container.pack_start(&bx, true, true, 0);
     }
 
@@ -2361,7 +2374,7 @@ impl BrowserWindow {
         self.classic_slot.set_visible(classic);
         let parent = if side { &self.rail } else if classic { &self.classic_slot } else { &self.top_slot };
         parent.pack_start(&self.strip, true, true, 0);
-        self.ram_label.set_visible(classic || side);
+        self.ram_label.show();
         if let Some(tab) = self.current_tab() {
             let t = Rc::downgrade(&tab);
             let w = self.weak();
@@ -2375,8 +2388,11 @@ impl BrowserWindow {
 
     fn fade_in(&self, widget: &impl IsA<gtk::Widget>) {
         let ms = self.app.config.borrow().motion_ms();
-        if ms == 0 { return; }
         let widget = widget.upcast_ref::<gtk::Widget>();
+        if ms == 0 || gtk::Settings::default().is_some_and(|s| !s.property::<bool>("gtk-enable-animations")) {
+            widget.set_opacity(1.0);
+            return;
+        }
         let begin = glib::monotonic_time();
         widget.set_opacity(0.35);
         widget.add_tick_callback(move |widget, clock| {
@@ -2436,6 +2452,7 @@ impl BrowserWindow {
         popover.add(&bx);
         popover.show_all();
         popover.popup();
+        self.fade_in(&bx);
 
         let fill = {
             let body = body.clone();
@@ -2572,6 +2589,7 @@ impl BrowserWindow {
         });
         self.prompt_holder.pack_start(&bar, false, false, 0);
         bar.show_all();
+        self.fade_in(&bar);
         let b = bar.downgrade();
         glib::timeout_add_local_once(std::time::Duration::from_secs(90), move || {
             if let Some(bar) = b.upgrade() {

@@ -46,6 +46,7 @@ pub struct App {
     windows: RefCell<Vec<Rc<BrowserWindow>>>,
     next_tab_id: Cell<u64>,
     session_dirty: Cell<bool>,
+    last_ram_bytes: Cell<Option<u64>>,
     quitting: Cell<bool>,
     system_dark: std::cell::OnceCell<bool>,
     appearance: std::cell::OnceCell<gtk::CssProvider>,
@@ -75,6 +76,7 @@ impl App {
             windows: RefCell::new(Vec::new()),
             next_tab_id: Cell::new(1),
             session_dirty: Cell::new(false),
+            last_ram_bytes: Cell::new(None),
             quitting: Cell::new(false),
             system_dark: std::cell::OnceCell::new(),
             appearance: std::cell::OnceCell::new(),
@@ -176,15 +178,12 @@ impl App {
                 return;
             }
             if window.current_mode() == Mode::Normal && app.config.borrow().webkit_update_check {
-                let window = window.clone();
+                let window = Rc::downgrade(&window);
                 glib::MainContext::default().spawn_local(async move {
-                    let Ok(Some(newer)) = gio::spawn_blocking(crate::system::webkit_update_check).await else { return };
-                    let command = crate::system::webkit_update_command();
+                    let Ok(Some((message, command))) = gio::spawn_blocking(crate::system::webkit_update_check).await else { return };
+                    let Some(window) = window.upgrade().filter(|w| w.current_mode() == Mode::Normal) else { return };
                     window.show_prompt(
-                        &format!(
-                            "Dein WebKitGTK {} ist veraltet – Version {newer} schließt Sicherheitslücken. Nur die Engine aktualisieren (nicht das ganze System): {command}",
-                            crate::system::webkit_version()
-                        ),
+                        &message,
                         "Befehl kopieren",
                         "Später",
                         move |copy| copy_text(copy, command),
@@ -367,7 +366,9 @@ impl App {
             engine.allow_certificate(&cert.host, &cert.pem);
         }
         let (get_app, set_app) = (self.me.clone(), self.me.clone());
+        let permissions_app = self.me.clone();
         *engine.permission_store.borrow_mut() = Some(crate::engine::webkit::PermissionStore {
+            enabled: Rc::new(move || permissions_app.upgrade().is_some_and(|a| a.config.borrow().remember_permissions)),
             get: Rc::new(move |host, kind| {
                 let app = get_app.upgrade()?;
                 let c = app.config.borrow();
@@ -410,6 +411,9 @@ impl App {
 
     pub fn new_window(self: &Rc<Self>, with_home: bool) -> Rc<BrowserWindow> {
         let window = BrowserWindow::new(self);
+        if let Some(bytes) = self.last_ram_bytes.get() {
+            window.ram_label.set_text(&format!("RAM {}", memory::format_bytes(bytes)));
+        }
         self.windows.borrow_mut().push(window.clone());
         if with_home {
             window.open_tab(&self.homepage(Mode::Normal), false);
@@ -436,6 +440,8 @@ impl App {
             self.save_session();
             self.windows.borrow_mut().retain(|w| !Rc::ptr_eq(w, window));
         }
+        // Session snapshots must be complete before the live documents go away.
+        window.close_pages();
         self.forget_unused_modes();
     }
 
@@ -784,8 +790,8 @@ impl App {
             let me = app.me.clone();
             let n = ticks.get();
             ticks.set(n.wrapping_add(1));
-            let rescan = n % 12 == 0 || pids.borrow().is_empty();
             let active = app.windows.borrow().iter().any(|w| w.window_is_active());
+            let rescan = n <= 1 || n % (if active { 3 } else { 12 }) == 0 || pids.borrow().is_empty();
             if !active && !rescan {
                 return glib::ControlFlow::Continue;
             }
@@ -808,6 +814,7 @@ impl App {
                     *pids.borrow_mut() = list;
                 }
                 if let Some(app) = me.upgrade() {
+                    app.last_ram_bytes.set(Some(bytes));
                     app.enforce_ram_budget(bytes);
                     let text = format!("RAM {}", memory::format_bytes(bytes));
                     for window in app.windows.borrow().iter() {

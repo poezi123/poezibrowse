@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.10.2 – PoeziBrowse
+
+- Translate explicitly typed IPv4 and IPv6 listen addresses into loopback destinations in normal and private tabs. Preserve HTTPS, paths, ports, queries and fragments.
+- Keep existing Tor pages open when a navigation or embedded frame is denied. Continue to block local targets and wait for Tor readiness.
+- Mute closing tabs and unload their documents without terminating processes shared with other tabs.
+- Restore the RAM estimate in all five layouts. Animate prompts, panels, settings controls and list entries.
+- Ask before remembering WebKit permissions. Scope saved grants to the page origin and cancel pending prompts on navigation or when the view is hidden.
+- On Arch-based systems, consult the local Pacman database for WebKitGTK updates and show the distribution's full update command.
+- Refresh the DEB dependencies and the per-user Linux archive installer. Include the corresponding browser source in each package.
+
 ## v0.10.1 – PoeziBrowse
 
 - Share bar settings across layouts, add six palettes and individual RGB controls, and provide transitions that respect animation and saver settings.
