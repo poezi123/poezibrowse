@@ -9,7 +9,7 @@ binary="$root/target/release/poezibrowse"
 
 (cd "$root" && cargo build --release --locked --features cef)
 
-cefdir="$(find "$root/target/release/build" -maxdepth 3 -type d -name cef_linux_x86_64 | head -1)"
+cefdir="${CEF_PATH:-$(find "$root/target/release/build" -type d -name cef_linux_x86_64 -print -quit)}"
 if [[ -z "$cefdir" || ! -f "$cefdir/libcef.so" ]]; then
   echo "CEF-Distribution nicht gefunden – erst 'cargo build --release --features cef' laufen lassen" >&2
   exit 1
@@ -27,8 +27,7 @@ stage_cef() {
   strip --strip-unneeded "$libdir/libcef.so" 2>/dev/null || true
   install -Dm755 "$cefdir/libvk_swiftshader.so" "$libdir/libvk_swiftshader.so" 2>/dev/null || true
   strip --strip-unneeded "$libdir/libvk_swiftshader.so" 2>/dev/null || true
-  install -Dm4755 "$cefdir/chrome-sandbox" "$libdir/chrome-sandbox" 2>/dev/null || true
-  for f in icudtl.dat v8_context_snapshot.bin snapshot_blob.bin chrome_100_percent.pak chrome_200_percent.pak resources.pak vk_swiftshader_icd.json; do
+  for f in libvulkan.so.1 libEGL.so libGLESv2.so icudtl.dat v8_context_snapshot.bin snapshot_blob.bin chrome_100_percent.pak chrome_200_percent.pak resources.pak vk_swiftshader_icd.json; do
     [[ -f "$cefdir/$f" ]] && install -Dm644 "$cefdir/$f" "$libdir/$f"
   done
   install -d "$libdir/locales"
@@ -39,10 +38,9 @@ stage() {
   local dest="$1"
   install -Dm755 "$binary" "$dest/usr/bin/poezibrowse"
   install -Dm644 "$root/packaging/linux/$appid.desktop" "$dest/usr/share/applications/$appid.desktop"
-  for size in 16 24 32 48 64 128 256 512; do
-    install -Dm644 "$root/packaging/linux/icons/$size.png" "$dest/usr/share/icons/hicolor/${size}x${size}/apps/$appid.png"
-  done
-  install -Dm644 "$root/packaging/linux/icon.svg" "$dest/usr/share/icons/hicolor/scalable/apps/$appid.svg"
+  install -Dm644 "$root/packaging/linux/$appid.svg" "$dest/usr/share/icons/hicolor/scalable/apps/$appid.svg"
+  install -Dm644 "$cefdir/LICENSE.txt" "$dest/usr/share/licenses/poezibrowse/CEF-LICENSE.txt"
+  install -Dm644 "$cefdir/CREDITS.html" -t "$dest/usr/share/licenses/poezibrowse"
   install -Dm755 "$work/lyrebird/lyrebird" "$dest/usr/lib/poezibrowse/lyrebird"
   stage_cef "$dest"
 }

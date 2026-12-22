@@ -41,17 +41,14 @@ fn load_key(create: bool) -> Option<Zeroizing<[u8; 32]>> {
         }
         return Some(key);
     }
-    if !create {
+    if !create || file().exists() {
         return None;
     }
     let mut key = Zeroizing::new([0u8; 32]);
     getrandom::fill(key.as_mut()).ok()?;
     let hex = Zeroizing::new(key.iter().map(|b| format!("{b:02x}")).collect::<String>());
     match secret::store(Kind::CookieKey, &hex) {
-        Store::Memory => {
-            secret::forget(Kind::CookieKey);
-            None
-        }
+        Store::Memory => None,
         _ => Some(key),
     }
 }
@@ -128,6 +125,7 @@ fn entries(cookies: Vec<soup::Cookie>) -> Vec<(String, String)> {
 
 fn write(entries: Vec<(String, String)>) {
     if entries.is_empty() {
+        if file().exists() && key(false).is_none() { return; }
         forget();
         return;
     }

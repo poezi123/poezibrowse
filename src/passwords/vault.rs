@@ -22,7 +22,7 @@ pub struct Login {
 }
 
 pub fn cli_available() -> bool {
-    crate::tor::find_binary(&["keepassxc-cli"]).is_some()
+    Path::new("/usr/bin/keepassxc-cli").is_file()
 }
 
 pub fn file_state(path: &Path) -> Option<(u64, u64)> {
@@ -83,19 +83,30 @@ pub fn open(location: &Location, password: &str) -> Result<Vec<Login>, String> {
     Ok(logins)
 }
 
-pub fn entry_host(url: &str) -> Option<String> {
-    let url = url.trim();
-    if url.is_empty() {
-        return None;
-    }
-    let with_scheme = if url.contains("://") { url.to_string() } else { format!("https://{url}") };
-    crate::config::host_of(&with_scheme).map(|h| h.trim_start_matches("www.").to_string())
+pub fn https_authority(uri: &str) -> Option<String> {
+    let url = url::Url::parse(uri).ok()?;
+    if url.scheme() != "https" || url.host().is_none() || !url.username().is_empty() || url.password().is_some() { return None; }
+    Some(url[url::Position::BeforeHost..url::Position::AfterPort].to_owned())
+}
+
+fn entry_authority(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.contains("://") { https_authority(value) } else { https_authority(&format!("https://{value}")) }
+}
+
+pub fn entry_host(value: &str) -> Option<String> {
+    entry_authority(value).map(|h| h.trim_start_matches("www.").to_string())
 }
 
 pub fn host_matches(entry_url: &str, page_host: &str) -> bool {
-    let Some(entry) = entry_host(entry_url) else { return false };
-    let page = page_host.trim_start_matches("www.");
-    page == entry || page.ends_with(&format!(".{entry}"))
+    entry_authority(entry_url).as_deref() == Some(page_host)
+}
+
+pub fn related_host(entry_url: &str, page_host: &str) -> Option<String> {
+    let entry = entry_authority(entry_url)?;
+    let base = entry.strip_prefix("www.").unwrap_or(&entry);
+    let related = base.contains('.') && (page_host == base || page_host.ends_with(&format!(".{base}")));
+    (related && page_host != entry).then_some(entry)
 }
 
 pub fn candidate_hosts(page_host: &str) -> Vec<String> {
@@ -104,7 +115,8 @@ pub fn candidate_hosts(page_host: &str) -> Vec<String> {
     (0..labels.len().saturating_sub(1)).map(|i| labels[i..].join(".")).collect()
 }
 
-fn cli(args: &[&str], location: &Location, input: &str) -> Result<String, String> {
+fn cli(args: &[&str], location: &Location, input: String) -> Result<String, String> {
+    let input = Zeroizing::new(input);
     let mut full: Vec<String> = Vec::new();
     full.push(args[0].to_string());
     full.push("-q".into());
@@ -113,7 +125,7 @@ fn cli(args: &[&str], location: &Location, input: &str) -> Result<String, String
         full.push(keyfile.to_string_lossy().to_string());
     }
     full.extend(args[1..].iter().map(|a| a.to_string()));
-    let mut child = Command::new("keepassxc-cli")
+    let mut child = Command::new("/usr/bin/keepassxc-cli")
         .args(&full)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -122,7 +134,6 @@ fn cli(args: &[&str], location: &Location, input: &str) -> Result<String, String
         .map_err(|e| format!("keepassxc-cli nicht startbar: {e}"))?;
     {
         let mut stdin = child.stdin.take().ok_or("keepassxc-cli ohne Eingabe")?;
-        let input = Zeroizing::new(input.to_string());
         stdin.write_all(input.as_bytes()).map_err(|e| e.to_string())?;
     }
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
@@ -137,12 +148,12 @@ pub fn add_login(location: &Location, db_password: &str, host: &str, username: &
     if !cli_available() {
         return Err("Zum Speichern wird keepassxc-cli benötigt (Paket keepassxc).".into());
     }
-    if [host, username, url].iter().any(|v| v.contains(['\n', '\r'])) || password.contains(['\n', '\r']) {
+    if [host, username, url, db_password].iter().any(|v| v.contains(['\n', '\r'])) || password.contains(['\n', '\r']) {
         return Err("Ungültige Zeichen in den Zugangsdaten.".into());
     }
     let db = location.path.to_string_lossy().to_string();
-    let _ = cli(&["mkdir", &db, GROUP], location, &format!("{db_password}\n"));
-    let existing: Vec<String> = cli(&["ls", &db, GROUP], location, &format!("{db_password}\n"))
+    let _ = cli(&["mkdir", &db, GROUP], location, format!("{db_password}\n"));
+    let existing: Vec<String> = cli(&["ls", &db, GROUP], location, format!("{db_password}\n"))
         .unwrap_or_default()
         .lines()
         .map(|l| l.trim().to_string())
@@ -157,27 +168,28 @@ pub fn add_login(location: &Location, db_password: &str, host: &str, username: &
         n += 1;
     }
     let path = format!("{GROUP}/{title}");
-    cli(&["add", "-u", username, "--url", url, "-p", &db, &path], location, &format!("{db_password}\n{password}\n")).map(|_| ())
+    cli(&["add", "-u", username, "--url", url, "-p", &db, &path], location, format!("{db_password}\n{password}\n")).map(|_| ())
 }
 
 pub fn update_password(location: &Location, db_password: &str, entry_path: &str, password: &str) -> Result<(), String> {
     if !cli_available() {
         return Err("Zum Speichern wird keepassxc-cli benötigt (Paket keepassxc).".into());
     }
-    if password.contains(['\n', '\r']) {
+    if db_password.contains(['\n', '\r']) || password.contains(['\n', '\r']) {
         return Err("Ungültige Zeichen im Passwort.".into());
     }
     let db = location.path.to_string_lossy().to_string();
-    cli(&["edit", "-p", &db, entry_path], location, &format!("{db_password}\n{password}\n")).map(|_| ())
+    cli(&["edit", "-p", &db, entry_path], location, format!("{db_password}\n{password}\n")).map(|_| ())
 }
 
 pub fn create_database(location: &Location, db_password: &str) -> Result<(), String> {
     if let Some(parent) = location.path.parent() {
         let _ = crate::config::private_dir(parent);
     }
+    if db_password.contains(['\n', '\r']) { return Err("Ungültiges Master-Passwort.".into()); }
     if cli_available() {
         let db = location.path.to_string_lossy().to_string();
-        let mut child = Command::new("keepassxc-cli")
+        let mut child = Command::new("/usr/bin/keepassxc-cli")
             .args(["db-create", "-q", "-p", &db])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -193,13 +205,15 @@ pub fn create_database(location: &Location, db_password: &str) -> Result<(), Str
         return if output.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&output.stderr).trim().to_string()) };
     }
     let db = Database::new();
-    let mut file = std::fs::File::create(&location.path).map_err(|e| e.to_string())?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
+        .open(&location.path).map_err(|e| e.to_string())?;
     db.save(&mut file, DatabaseKey::new().with_password(db_password)).map_err(|e| e.to_string())
 }
 
 pub fn generate_password() -> Zeroizing<String> {
     if cli_available() {
-        if let Ok(output) = Command::new("keepassxc-cli")
+        if let Ok(output) = Command::new("/usr/bin/keepassxc-cli")
             .args(["generate", "-q", "-L", "20", "-l", "-U", "-n", "-s", "--every-group", "--exclude-similar"])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -231,10 +245,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn temporary_vault_round_trip() {
+        let path = std::env::temp_dir().join(format!("poezibrowse-vault-{}-{}", std::process::id(), getrandom::u64().unwrap()));
+        std::fs::create_dir(&path).unwrap();
+        let loc = Location { path: path.join("test.kdbx"), keyfile: None };
+        create_database(&loc, "synthetic-only-1234").unwrap();
+        assert!(open(&loc, "synthetic-only-1234").is_ok());
+        assert!(open(&loc, "incorrect").is_err());
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn matching() {
         assert!(host_matches("https://github.com/login", "github.com"));
-        assert!(host_matches("github.com", "www.github.com"));
-        assert!(host_matches("https://google.com", "accounts.google.com"));
+        assert!(!host_matches("github.com", "www.github.com"));
+        assert!(related_host("github.com", "www.github.com").is_some());
+        assert!(!host_matches("https://google.com", "accounts.google.com"));
+        assert!(related_host("https://google.com", "accounts.google.com").is_some());
+        assert!(!host_matches("http://github.com", "github.com"));
+        assert!(!host_matches("https://github.com:8443/path", "github.com"));
+        assert!(host_matches("https://github.com:443/path", "github.com"));
+        assert!(host_matches("https://[::1]:8443", "[::1]:8443"));
+        assert!(related_host("https://example.org", "example.org:8443").is_none());
         assert!(!host_matches("https://github.com", "evilgithub.com"));
         assert!(!host_matches("https://github.com", "github.com.evil.org"));
         assert!(!host_matches("", "github.com"));

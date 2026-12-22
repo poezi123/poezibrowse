@@ -45,7 +45,7 @@ pub struct WebKitEngine {
     youtube: crate::youtube::YoutubeBlocker,
     media_fix: webkit2gtk::UserScript,
     managers: RefCell<Vec<ManagedContent>>,
-    tor_port: u16,
+    tor: Rc<crate::tor::Tor>,
     fingerprint_script: Option<webkit2gtk::UserScript>,
     view_transition_guard: Option<webkit2gtk::UserScript>,
     hold_script: webkit2gtk::UserScript,
@@ -79,7 +79,7 @@ pub struct Blocking {
 }
 
 impl WebKitEngine {
-    pub fn new(config: &Config, mode: Mode, tor_port: u16, scheme_handler: SchemeHandler) -> Rc<Self> {
+    pub fn new(config: &Config, mode: Mode, tor: &Rc<crate::tor::Tor>, scheme_handler: SchemeHandler) -> Rc<Self> {
         let mut pressure = MemoryPressureSettings::new();
         if config.memory_limit_mb > 0 {
             pressure.set_memory_limit(config.memory_limit_mb);
@@ -100,7 +100,7 @@ impl WebKitEngine {
         data_manager.set_itp_enabled(true);
         WebsiteDataManager::set_memory_pressure_settings(&mut pressure.clone());
         if mode == Mode::Tor {
-            set_tor_proxy(&data_manager, tor_port);
+            set_tor_proxy(&data_manager, tor.port);
         } else {
             apply_proxy(&data_manager, config);
         }
@@ -240,7 +240,7 @@ impl WebKitEngine {
                 &native_api_sites,
             ),
             managers: RefCell::new(Vec::new()),
-            tor_port,
+            tor: tor.clone(),
             fingerprint_script,
             view_transition_guard,
             hold_script: webkit2gtk::UserScript::new(
@@ -376,7 +376,7 @@ impl WebKitEngine {
 
     pub fn new_tor_circuits(&self) {
         if self.mode == Mode::Tor {
-            set_tor_proxy(&self.data_manager, self.tor_port);
+            set_tor_proxy(&self.data_manager, self.tor.port);
         }
     }
 
@@ -534,30 +534,6 @@ impl WebKitEngine {
     }
 
     pub fn create_page(self: &Rc<Self>, related: Option<&WebView>, uri: &str) -> Rc<WebKitPage> {
-        let site = site_key(uri);
-        if related.is_none() {
-            let (partner, group) = self.process_partner(&site);
-            if partner.is_none() {
-                let spare = self.spare.borrow_mut().take();
-                if let Some((spare, _)) = spare {
-                    let ucm = self.new_content_manager();
-                    let view = WebView::builder()
-                        .user_content_manager(&ucm)
-                        .settings(&self.settings)
-                        .website_policies(&self.policies)
-                        .related_view(&spare)
-                        .build();
-                    drop(spare);
-                    self.register_in_group(&view, group);
-                    if let Some(hook) = self.content_manager_hook.borrow().clone() {
-                        hook(&ucm, &view);
-                    }
-                    self.prewarm_soon();
-                    return WebKitPage::new(self.clone(), view, ucm);
-                }
-            }
-            self.process_groups.borrow_mut().retain(|g| !g.1.is_empty());
-        }
         let ucm = self.new_content_manager();
         let builder = WebView::builder()
             .user_content_manager(&ucm)
@@ -570,12 +546,17 @@ impl WebKitEngine {
                 view
             }
             None => {
-                let (partner, group) = self.process_partner(&site);
-                let view = match &partner {
+                // Pick the process group once. Only consume a warm view for a new group.
+                let (partner, group) = self.process_partner(&site_key(uri));
+                let spare = if partner.is_none() { self.spare.borrow_mut().take() } else { None };
+                let view = match partner.as_ref().or_else(|| spare.as_ref().map(|(v, _)| v)) {
                     Some(p) => builder.related_view(p).build(),
                     None => builder.web_context(&self.context).build(),
                 };
                 self.register_in_group(&view, group);
+                if spare.is_some() {
+                    self.prewarm_soon();
+                }
                 view
             }
         };
@@ -586,7 +567,19 @@ impl WebKitEngine {
     }
 }
 
+// App commands in the query string are one-shot actions, not address bar or session URLs.
+fn page_address(uri: &str) -> &str {
+    if uri.starts_with("poezi://") {
+        uri.split_once('?').map_or(uri, |(page, _)| page)
+    } else {
+        uri
+    }
+}
+
 pub struct WebKitPage {
+    // One explicit browser-initiated local GET, scoped to this WebView.
+    direct_local: RefCell<Option<url::Url>>,
+    favicon: RefCell<Option<(i32, Pixbuf)>>,
     engine: Rc<WebKitEngine>,
     view: WebView,
     content_manager: UserContentManager,
@@ -595,7 +588,7 @@ pub struct WebKitPage {
 
 impl WebKitPage {
     fn new(engine: Rc<WebKitEngine>, view: WebView, content_manager: UserContentManager) -> Rc<Self> {
-        let page = Rc::new(WebKitPage { engine, view, content_manager, sink: SinkSlot::default() });
+        let page = Rc::new(WebKitPage { direct_local: RefCell::default(), favicon: RefCell::default(), engine, view, content_manager, sink: SinkSlot::default() });
         page.connect_signals();
         page.view.show();
         page
@@ -634,16 +627,17 @@ impl WebKitPage {
         let ucm = self.content_manager.clone();
         let started: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
         let created = std::cell::Cell::new(Some(std::time::Instant::now()));
+        let log_timing = self.engine.mode == Mode::Normal;
         v.connect_load_changed(move |view, event| {
             if event == LoadEvent::Started {
                 started.set(Some(std::time::Instant::now()));
             }
-            if event == LoadEvent::Finished && std::env::var_os("POEZIBROWSE_TIMING").is_some() {
+            if log_timing && event == LoadEvent::Finished && std::env::var_os("POEZIBROWSE_TIMING").is_some() {
                 if let Some(t) = created.take() {
                     eprintln!("poezibrowse-timing-tab {} {}", t.elapsed().as_millis(), view.uri().unwrap_or_default());
                 }
             }
-            if event == LoadEvent::Finished {
+            if log_timing && event == LoadEvent::Finished {
                 if let (Some(t), Some(uri)) = (started.take(), view.uri()) {
                     record_load_time(&uri, t.elapsed());
                 }
@@ -669,7 +663,13 @@ impl WebKitPage {
             }
         });
         let s = sink.clone();
-        v.connect_favicon_notify(move |_| s.emit(PageEvent::FaviconChanged));
+        let weak = Rc::downgrade(self);
+        v.connect_favicon_notify(move |_| {
+            if let Some(page) = weak.upgrade() {
+                page.favicon.borrow_mut().take();
+            }
+            s.emit(PageEvent::FaviconChanged);
+        });
 
         let s = sink.clone();
         let engine = Rc::downgrade(&self.engine);
@@ -734,6 +734,7 @@ impl WebKitPage {
         let https_exceptions = self.engine.https_exceptions.clone();
         let block_local_net = self.engine.block_local_net;
         let engine = Rc::downgrade(&self.engine);
+        let page = Rc::downgrade(self);
         v.connect_decide_policy(move |view, decision, kind| {
             let mut target = String::new();
             if matches!(kind, PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction) {
@@ -742,6 +743,13 @@ impl WebKitPage {
                     .and_then(|r| r.uri())
                     .map(|u| u.to_string())
                     .unwrap_or_default();
+                if tor && !tor_navigation_allowed(&target, engine.upgrade().is_some_and(|e| e.tor.status().ready())) {
+                    decision.ignore();
+                    if kind == PolicyDecisionType::NavigationAction && !view.uri().is_some_and(|u| u.starts_with("poezi://tor")) {
+                        view.load_uri("poezi://tor");
+                    }
+                    return true;
+                }
                 if let Some(nonce) = target.strip_prefix("poezi-certificate:") {
                     decision.ignore();
                     if let Some(uri) = engine.upgrade().and_then(|e| e.accept_certificate(nonce)) {
@@ -760,7 +768,14 @@ impl WebKitPage {
                 let chosen_favorite = view.uri().as_deref() == Some("poezi://start")
                     && action.as_mut().is_some_and(|a| a.is_user_gesture()
                         && a.navigation_type() == webkit2gtk::NavigationType::LinkClicked && !a.is_redirect());
-                if block_local_net && !chosen_favorite && !showing_blocked(&target) && is_local_navigation(view, &target) {
+                let direct_local = kind == PolicyDecisionType::NavigationAction
+                    && page.upgrade().and_then(|p| p.direct_local.take()).is_some_and(|expected| {
+                        action.as_mut().is_some_and(|a| !a.is_redirect()
+                            && a.navigation_type() == webkit2gtk::NavigationType::Other
+                            && a.request().and_then(|r| r.http_method()).as_deref() == Some("GET"))
+                            && url::Url::parse(&target).as_ref().ok() == Some(&expected)
+                    });
+                if block_local_net && !direct_local && !chosen_favorite && !showing_blocked(&target) && is_local_navigation(view, &target) {
                     decision.ignore();
                     show_local_blocked(view, &target);
                     return true;
@@ -990,8 +1005,18 @@ fn show_certificate_error(view: &WebView, uri: &str, flags: gtk::gio::TlsCertifi
     view.load_alternate_html(&html, uri, None);
 }
 
+fn tor_navigation_allowed(uri: &str, ready: bool) -> bool {
+    if matches!(uri, "poezi://tor" | "poezi://tor/" | "about:blank") { return true; }
+    if !ready { return false; }
+    if let Some(host) = config::host_of(uri) {
+        return crate::app::is_web_uri(uri) && !is_local_host(&host);
+    }
+    uri.starts_with("blob:") || uri.starts_with("data:")
+}
+
 fn needs_https(uri: &str) -> bool {
-    uri.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://")) && !config::host_of(uri).is_some_and(|h| h.ends_with(".onion"))
+    uri.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        && !config::host_of(uri).is_some_and(|h| h.ends_with(".onion") || config::is_loopback(&h))
 }
 
 fn host_in_list(host: &str, list: &[String]) -> bool {
@@ -1395,7 +1420,15 @@ impl Page for PageHandle {
     }
     fn load_uri(&self, uri: &str) {
         let engine = &self.0.engine;
+        if engine.mode == Mode::Tor && !tor_navigation_allowed(uri, engine.tor.status().ready()) {
+            self.0.view.load_uri("poezi://tor");
+            return;
+        }
         engine.update_blocking(&self.0.content_manager, uri);
+        self.0.direct_local.replace(url::Url::parse(uri).ok().filter(|u| {
+            engine.mode != Mode::Tor && matches!(u.scheme(), "http" | "https")
+                && u.host_str().is_some_and(is_local_host)
+        }));
         if engine.https_only && needs_https(uri) && (engine.mode == Mode::Tor
             || !config::host_of(uri).is_some_and(|h| host_in_list(&h, &engine.https_exceptions))) {
             self.0.view.load_uri(&upgrade_to_https(uri));
@@ -1423,18 +1456,25 @@ impl Page for PageHandle {
         self.0.view.go_forward();
     }
     fn uri(&self) -> Option<String> {
-        self.0.view.uri().map(|u| u.to_string())
+        self.0.view.uri().map(|u| page_address(&u).to_string())
     }
     fn title(&self) -> Option<String> {
         self.0.view.title().map(|t| t.to_string()).filter(|t| !t.is_empty())
     }
     fn favicon(&self) -> Option<Pixbuf> {
+        let size = 16 * self.0.view.scale_factor();
+        if let Some((cached_size, icon)) = self.0.favicon.borrow().as_ref() {
+            if *cached_size == size {
+                return Some(icon.clone());
+            }
+        }
         let surface = self.0.view.favicon()?;
         let image = gtk::cairo::ImageSurface::try_from(surface).ok()?;
         let (w, h) = (image.width(), image.height());
         let pixbuf = gtk::gdk::pixbuf_get_from_surface(&image, 0, 0, w, h)?;
-        let size = 16 * self.0.view.scale_factor();
-        pixbuf.scale_simple(size, size, InterpType::Bilinear)
+        let icon = pixbuf.scale_simple(size, size, InterpType::Bilinear)?;
+        self.0.favicon.replace(Some((size, icon.clone())));
+        Some(icon)
     }
     fn can_go_back(&self) -> bool {
         self.0.view.can_go_back()
@@ -1493,6 +1533,9 @@ impl Page for PageHandle {
         Some(self.0.view.clone())
     }
     fn save_state(&self) -> Option<Vec<u8>> {
+        if self.0.view.uri().is_some_and(|uri| uri.starts_with("poezi://settings")) {
+            return None;
+        }
         let state = self.0.view.session_state()?;
         Some(state.serialize()?.to_vec())
     }
@@ -1507,6 +1550,28 @@ impl Page for PageHandle {
 #[cfg(test)]
 mod tests {
     use super::{is_local_host, may_reopen_as_get, needs_https, site_key, upgrade_to_https};
+
+    #[test]
+    fn tor_waits_for_connection_and_separates_local_pages() {
+        for ready in [true, false] {
+            assert!(super::tor_navigation_allowed("poezi://tor", ready));
+            assert_eq!(super::tor_navigation_allowed("https://example.org", ready), ready);
+            for uri in ["http://localhost:3000", "http://[::1]:8080", "poezi://history", "poezi://settings", "file:///tmp/"] {
+                assert!(!super::tor_navigation_allowed(uri, ready));
+            }
+        }
+        for uri in ["http://localhost:3000", "http://127.0.0.1:8080", "http://[::1]:9090"] {
+            assert!(!needs_https(uri));
+        }
+    }
+
+    #[test]
+    fn settings_actions_are_not_addresses() {
+        assert_eq!(super::page_address("poezi://settings?save=1&design=side"), "poezi://settings");
+        assert_eq!(super::page_address("poezi://settings#design"), "poezi://settings#design");
+        let external = "https://example.org/login?continue=1#test";
+        assert_eq!(super::page_address(external), external);
+    }
 
     #[test]
     fn only_direct_get_links_and_searches_can_change_engines() {

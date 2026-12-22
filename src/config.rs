@@ -58,6 +58,8 @@ pub struct Config {
     pub download_dir: String,
     pub hardware_acceleration: bool,
     pub theme: Theme,
+    pub design: Design,
+    pub palette: String,
     pub titlebar_pattern: bool,
     pub titlebar_animation: bool,
     pub titlebar_fps: u32,
@@ -162,7 +164,7 @@ impl BridgeKind {
     }
 }
 
-pub const CONFIG_VERSION: u32 = 3;
+pub const CONFIG_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -385,9 +387,9 @@ impl Config {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Remember {
-    #[default]
     Week,
     Session,
+    #[default]
     Never,
 }
 
@@ -420,6 +422,55 @@ pub enum Theme {
     Dark,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Design {
+    Compact,
+    #[default]
+    Glass,
+    Side,
+    Mix,
+    Classic,
+}
+
+impl Design {
+    pub const ALL: [Self; 5] = [Self::Compact, Self::Glass, Self::Side, Self::Mix, Self::Classic];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Glass => "glass",
+            Self::Side => "side",
+            Self::Mix => "mix",
+            Self::Classic => "classic",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "A · Kompakt",
+            Self::Glass => "B · Glas",
+            Self::Side => "C · Seitenleiste",
+            Self::Mix => "D · Kombi",
+            Self::Classic => "E · Klassisch",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|d| d.id() == id)
+    }
+}
+
+impl Config {
+    pub fn motion_ms(&self) -> u32 {
+        if self.animations && !self.saver_mode { self.animation_speed.millis() } else { 0 }
+    }
+
+    pub fn palette(&self) -> Option<crate::colors::Palette> {
+        crate::colors::Palette::parse(&self.palette)
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -439,6 +490,8 @@ impl Default for Config {
             download_dir: String::new(),
             hardware_acceleration: true,
             theme: Theme::System,
+            design: Design::default(),
+            palette: String::new(),
             titlebar_pattern: true,
             titlebar_animation: true,
             titlebar_fps: 16,
@@ -454,7 +507,7 @@ impl Default for Config {
             password_manager: String::new(),
             pm_database: String::new(),
             pm_keyfile: String::new(),
-            pm_remember: Remember::Week,
+            pm_remember: Remember::Never,
             proxy_mode: ProxyMode::System,
             proxy_url: String::new(),
             proxy_ignore: vec!["localhost".into(), "127.0.0.1".into(), "::1".into()],
@@ -502,11 +555,22 @@ impl Config {
         Some(self.tor_bridge_kind.unwrap_or(if self.tor_bridges.is_empty() { BridgeKind::Obfs4 } else { BridgeKind::Custom }))
     }
 
+    fn from_profile(text: &str) -> Result<Config, toml::de::Error> {
+        let mut c = toml::from_str::<Config>(text)?;
+        if c.config_version == 3 && c.design != Design::Classic {
+            // Preserve the active favorite bar choice when the two sets of controls merge.
+            #[derive(Deserialize)]
+            struct Bars { modern_favorites: Option<bool> }
+            if let Some(visible) = toml::from_str::<Bars>(text)?.modern_favorites { c.show_favorites = visible; }
+        }
+        Ok(c)
+    }
+
     pub fn load() -> Config {
         let path = config_dir().join("config.toml");
         let mut config: Config = std::fs::read_to_string(&path)
             .ok()
-            .and_then(|text| match toml::from_str(&text) {
+            .and_then(|text| match Self::from_profile(&text) {
                 Ok(c) => Some(c),
                 Err(e) => {
                     eprintln!("poezibrowse: ignoring broken {}: {e}", path.display());
@@ -558,15 +622,17 @@ impl Config {
     }
 
     pub fn save(&self) {
-        let dir = config_dir();
-        match toml::to_string_pretty(self) {
-            Ok(text) => {
-                if let Err(e) = write_private(&dir.join("config.toml"), text.as_bytes()) {
-                    eprintln!("poezibrowse: could not save settings: {e}");
-                }
-            }
-            Err(e) => eprintln!("poezibrowse: could not serialize settings: {e}"),
+        if let Err(e) = self.try_save() {
+            eprintln!("poezibrowse: could not save settings: {e}");
         }
+    }
+
+    pub fn try_save(&self) -> std::io::Result<()> {
+        let dir = config_dir();
+        let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let tmp = dir.join(format!("config.toml.{}.tmp", std::process::id()));
+        write_private(&tmp, text.as_bytes())?;
+        std::fs::rename(tmp, dir.join("config.toml"))
     }
 
     pub fn search_url(&self, query: &str) -> String {
@@ -666,6 +732,12 @@ pub fn resolve_input_for(input: &str, config: &Config, mode: Mode) -> String {
     resolved
 }
 
+pub fn is_loopback(host: &str) -> bool {
+    let name = host.trim_end_matches('.').trim_start_matches('[').trim_end_matches(']');
+    name.eq_ignore_ascii_case("localhost") || name.to_ascii_lowercase().ends_with(".localhost")
+        || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 pub fn resolve_input(input: &str, config: &Config) -> String {
     let input = input.trim();
     if input.is_empty() {
@@ -686,8 +758,13 @@ pub fn resolve_input(input: &str, config: &Config) -> String {
         && !input.starts_with('.')
         && !input.ends_with('.');
     if looks_like_host {
-        let host = input.split(['/', '?', '#']).next().unwrap_or("");
-        let is_local = host.starts_with("localhost") || host.split(':').next().is_some_and(|h| h.parse::<std::net::Ipv4Addr>().is_ok());
+        let (authority, tail) = input.split_at(input.find(['/', '?', '#']).unwrap_or(input.len()));
+        if authority == "::1" {
+            return format!("http://[::1]{tail}");
+        }
+        let host = host_of(&format!("http://{authority}")).unwrap_or_default();
+        let is_local = is_loopback(&host) || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip|
+            ip.is_private() || ip.is_link_local() || ip.is_unspecified());
         let scheme = if is_local { "http" } else { "https" };
         return format!("{scheme}://{input}");
     }
@@ -723,6 +800,18 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn loopback_urls_keep_their_port_and_path() {
+        let c = Config::default();
+        for address in ["localhost:3000", "127.0.0.1:8080/a?b=1", "[::1]:5173", "LOCALHOST:9000/x", "dev.localhost:4000"] {
+            assert_eq!(resolve_input(address, &c), format!("http://{address}"));
+        }
+        assert_eq!(resolve_input("::1", &c), "http://[::1]");
+        assert_eq!(resolve_input("localhost.example.org", &c), "https://localhost.example.org");
+        assert_eq!(resolve_input("https://localhost:3000", &c), "https://localhost:3000");
+        assert_eq!(resolve_input("203.0.113.1", &c), "https://203.0.113.1");
+    }
 
     #[test]
     fn resolves_input() {
@@ -773,6 +862,44 @@ mod tests {
         assert!(c.compatibility_patterns(Mode::Tor).is_empty());
         c.fingerprint = Fingerprint::Strict;
         assert!(c.compatibility_patterns(Mode::Normal).is_empty());
+    }
+
+    #[test]
+    fn all_designs_share_bars_even_after_upgrading_from_0100() {
+        let old = "config_version=3\nmodern_favorites=false\nmodern_sidebar=false\nshow_favorites=true\nshow_sidebar=true";
+        let mut c = Config::from_profile(old).unwrap();
+        assert_eq!(c.design, Design::Glass);
+        assert!(!c.show_favorites && c.show_sidebar);
+        assert!(Config::from_profile(&old.replace("modern_favorites=false", "modern_favorites=true")).unwrap().show_favorites);
+        assert!(Config::from_profile(&format!("{old}\ndesign='classic'")).unwrap().show_favorites);
+        for (f, s) in [(true, true), (true, false), (false, true), (false, false)] {
+            c.show_favorites = f;
+            c.show_sidebar = s;
+            for d in Design::ALL {
+                c.design = d;
+                assert_eq!(Design::from_id(d.id()), Some(d));
+                let written = toml::to_string(&c).unwrap();
+                assert!(!written.contains("modern_"));
+                let recovered: Config = toml::from_str(&written).unwrap();
+                assert_eq!(recovered.design, d);
+                assert_eq!((recovered.show_favorites, recovered.show_sidebar), (f, s));
+            }
+        }
+        assert_eq!(Design::from_id("no-such-design"), None);
+    }
+
+    #[test]
+    fn motion_obeys_speed_and_saver() {
+        let mut c = Config::default();
+        for speed in [AnimationSpeed::Slow, AnimationSpeed::Fast, AnimationSpeed::Normal] {
+            c.animation_speed = speed;
+            assert_eq!(c.motion_ms(), speed.millis());
+        }
+        c.saver_mode = true;
+        assert_eq!(c.motion_ms(), 0);
+        c.saver_mode = false;
+        c.animations = false;
+        assert_eq!(c.motion_ms(), 0);
     }
 
     #[test]

@@ -76,7 +76,8 @@ impl Storage {
         );
         for table in ["bookmarks", "tor_bookmarks"] {
             let _ = db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN position INTEGER"));
-            let _ = db.execute_batch(&format!("UPDATE {table} SET position = added WHERE position IS NULL"));
+            let _ = db.execute_batch(&format!("UPDATE {table} SET position = added WHERE position IS NULL;
+                CREATE INDEX IF NOT EXISTS {table}_position ON {table}(position, added);"));
         }
         Storage { db }
     }
@@ -91,6 +92,18 @@ impl Storage {
                  title = CASE WHEN ?2 = '' THEN title ELSE ?2 END",
             params![url, title, now()],
         );
+    }
+
+    pub fn reader_path(&self) -> Option<String> {
+        self.db.path().filter(|p| !p.is_empty()).map(str::to_owned)
+    }
+
+    pub fn read_suggestions(path: &str, query: &str, shelf: Shelf) -> Vec<Entry> {
+        let Ok(db) = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+            return Vec::new();
+        };
+        let _ = db.busy_timeout(std::time::Duration::from_millis(40));
+        Storage { db }.suggest(query, 8, shelf)
     }
 
     pub fn suggest(&self, text: &str, limit: usize, shelf: Shelf) -> Vec<Entry> {
@@ -112,6 +125,9 @@ impl Storage {
     }
 
     pub fn history(&self, search: &str, limit: usize) -> Vec<Entry> {
+        if search.is_empty() {
+            return self.query("SELECT url, title, last_visit FROM history ORDER BY last_visit DESC LIMIT ?1", [limit as i64]);
+        }
         let pattern = format!("%{}%", search.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
         self.query(
             "SELECT url, title, last_visit FROM history
@@ -131,7 +147,13 @@ impl Storage {
     }
 
     pub fn bookmarks(&self, shelf: Shelf) -> Vec<Entry> {
-        self.query(&format!("SELECT url, title, added FROM {} ORDER BY position DESC, added DESC", shelf.table()), [])
+        self.query(&format!("SELECT url, title, added FROM {} ORDER BY position DESC, added DESC, rowid DESC", shelf.table()), [])
+    }
+
+    // Read just the displayed prefix in toolbar order. rowid breaks ties for
+    // older profiles that stored timestamps at one-second resolution.
+    pub fn bookmark_prefix(&self, shelf: Shelf, limit: usize) -> Vec<Entry> {
+        self.query(&format!("SELECT url, title, added FROM {} ORDER BY position, added, rowid LIMIT ?1", shelf.table()), [limit as i64])
     }
 
     pub fn is_bookmarked(&self, shelf: Shelf, url: &str) -> bool {
@@ -204,6 +226,22 @@ mod tests {
         assert!(s.suggest("100%", 5, Shelf::Normal).is_empty());
         s.clear_history();
         assert!(s.history("", 10).is_empty());
+    }
+
+    #[test]
+    fn start_tiles_match_the_bar_after_reordering_and_do_not_mix_shelves() {
+        let s = storage();
+        for n in 0..50 {
+            s.add_bookmark(Shelf::Normal, &format!("site-{n}"), "Example");
+        }
+        s.move_bookmark(Shelf::Normal, "site-43", Some("site-2"));
+        s.add_bookmark(Shelf::Tor, "separate", "Separate shelf");
+        let expected: Vec<_> = s.bookmarks(Shelf::Normal).into_iter().rev().take(24).map(|e| e.url).collect();
+        let actual: Vec<_> = s.bookmark_prefix(Shelf::Normal, 24).into_iter().map(|e| e.url).collect();
+        assert_eq!(actual, expected);
+        assert_eq!(actual[2], "site-43");
+        assert_eq!(s.bookmark_prefix(Shelf::Tor, 24)[0].url, "separate");
+        assert!(s.bookmark_prefix(Shelf::Normal, 0).is_empty());
     }
 
     #[test]

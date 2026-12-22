@@ -1,0 +1,44 @@
+/* Native controls stay in GTK. No web content is used for the toolbar. */
+headerbar.tab-top { padding: 0 8px 0 0; min-height: 36px; border: 0; box-shadow: none; background: #12141d; }
+headerbar.tab-top button.titlebutton { border: none; box-shadow: none; padding: 1px; min-height: 23px; min-width: 23px;
+  color: #d7dce9; background: transparent; text-shadow: none; -gtk-icon-shadow: none; }
+headerbar.tab-top button.titlebutton:hover { background: alpha(white,.12); }
+headerbar.tab-top button.titlebutton.close:hover { background: #d9485f; }
+.tab-top .tab-strip { padding: 4px 8px 0; box-shadow: none; background: transparent; }
+.tab-top .tab-chip { font-size: 0.94em; padding: 4px 10px; transition: background-color 90ms ease; color: #b6bed4; }
+.tab-top .tab-chip.active { color: white; }
+.compact headerbar.poezi, .mix headerbar.poezi { min-height: 44px; background: #222632; }
+.compact headerbar.poezi entry, .mix headerbar.poezi entry { min-height: 29px; border-radius: 9px; background: #141721; }
+.compact .tab-chip.active { background: #222632; box-shadow: inset 0 2px #8dceff; }
+.compact headerbar.poezi entry:focus { border-color: #8dceff; box-shadow: none; }
+.mix headerbar.poezi { background: #201d30; }
+.mix headerbar.tab-top { background: #100f1a; }
+.mix headerbar.poezi entry { background: #141221; }
+.mix .tab-chip.active { background: #201d30; box-shadow: inset 0 2px #b9a2ff; }
+.glass headerbar.tab-top { background: linear-gradient(110deg,#1d2356,#170f32 44%,#3e205e); min-height: 44px; }
+.glass .tab-top .tab-strip { padding: 5px 9px; }
+.glass .tab-chip { color: #d7d0eb; border-radius: 10px; padding: 6px 12px; }
+.glass .tab-chip.active { background: alpha(#c9b2ff,0.16); box-shadow: inset 0 0 0 1px alpha(#e1daff,0.15); }
+.glass headerbar.poezi { background: #24183e; min-height: 50px; }
+.glass headerbar.poezi entry { background: #18132a; border-color: #49365f; padding: 0 16px; }
+.glass headerbar.poezi entry:focus, .mix headerbar.poezi entry:focus { border-color: #ba9dfa; box-shadow: none; }
+.glass .favorites-bar { background-color: #211738; }
+headerbar.poezi .engine-badge { background: alpha(white,.09); border-radius: 6px; font-size: .82em; padding: 3px 6px; color: #d2d3e2; }
+.pc-rail { background:#e3eae4; padding: 6px 7px; border-right: 1px solid #c0d0c9; }
+.pc-rail .rail-name { font-size: 1.16em; font-weight: bold; color: #15332d; padding: 6px 0; }
+.pc-rail .tab-strip { background: transparent; box-shadow: none; padding: 2px; }
+.pc-rail .tab-chip { border-radius: 9px; padding: 9px; color: #26443c; }
+.pc-rail button, .pc-rail .tab-strip button.new-tab { border: none; background: none; box-shadow: none; text-shadow: none;
+  color: #25453d; min-height: 24px; min-width: 24px; padding: 3px; border-radius: 8px; }
+.pc-rail .tab-chip button { min-width: 16px; min-height: 16px; padding: 1px; }
+.pc-rail .ram-label { color: #47665b; margin: 6px; }
+.pc-rail button:hover, .pc-rail .tab-chip:hover { background: #d1e0d9; color: #15332d; }
+.pc-rail .tab-chip.active { background: #fff; color: #142b29; box-shadow: inset 3px 0 #15624f; }
+.side headerbar.poezi { background: #fafbf8; min-height: 50px; border-bottom: 1px solid #d5dfd9; }
+.side headerbar.poezi entry { color: #142b29; background: #fff; border: 1px solid #d3ddd7; border-radius: 9px; }
+.side headerbar.poezi entry:focus { background: #fff; box-shadow: none; border-color: #197457; }
+.side headerbar.poezi entry placeholder, .side headerbar.poezi entry image, .side headerbar.poezi button { color: #25453d; }
+.side headerbar.poezi button:hover { background: #d8e6de; }
+.side headerbar.poezi button:disabled { color: #a7b3b0; }
+.side headerbar.poezi .engine-badge { background: #e3ebe5; color: #305446; }
+.tab-top .tab-chip.split, .pc-rail .tab-chip.split { box-shadow: inset 0 -2px #ad83fd; }

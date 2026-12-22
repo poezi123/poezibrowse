@@ -35,6 +35,9 @@ class Site(BaseHTTPRequestHandler):
                 <form method=post action=/step>
                 <input name=field value=sample autofocus onfocus="fetch('/focused')"><button>Continue</button>
                 </form><iframe src=/frame></iframe>""")
+        elif self.path == "/local":
+            self.reply("""<title>Local page</title>
+                <script>setTimeout(() => window.close(), 100)</script>""")
         elif self.path == "/frame":
             self.reply("<title>Frame</title>Embedded content")
         elif self.path == "/done":
@@ -100,6 +103,14 @@ def exercise(browser, site, expected_engine, direct):
     assert [r for r in site.requests if r[1] in ("/step", "/done", "/popup")] == [
         ("POST", "/step", "field=sample"), ("GET", "/done"), ("POST", "/popup", "field=popup")
     ], site.requests
+    xdo("key", "ctrl+t")
+    time.sleep(0.35)
+    xdo("key", "ctrl+l")
+    xdo("type", f"localhost:{site.server_port}/local")
+    xdo("key", "Return")
+    wait_for(lambda: ("GET", "/local") in site.requests, "manual localhost navigation")
+    time.sleep(0.65)
+    assert "Local page" in xdo("getwindowname", window), "a normal tab must stay open"
 
 
 def main():
@@ -107,7 +118,7 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("engine", choices=("webkit", "chromium"))
     parser.add_argument("--direct", action="store_true", help="open a URL on launch and check initial keyboard focus")
-    parser.add_argument("--expect-webkit-fallback", action="store_true", help="for systems without Unix sockets")
+    parser.add_argument("--expect-webkit-fallback", action="store_true", help="for systems without Unix sockets or sandbox support")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
         site.requests = []
@@ -149,7 +160,7 @@ prewarm = false
                     print(diagnostics)
             assert browser.returncode == 0, browser.returncode
             if args.expect_webkit_fallback:
-                assert "Chromium unavailable (Unix socket:" in diagnostics, "Chromium was never selected"
+                assert "Chromium unavailable (Unix socket:" in diagnostics or "Chromium sandbox prerequisites unavailable" in diagnostics, "Chromium was never selected"
     print("WebKit fallback passed" if args.expect_webkit_fallback else f"{args.engine} navigation passed")
 
 

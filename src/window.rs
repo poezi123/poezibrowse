@@ -8,7 +8,7 @@ use gtk::prelude::*;
 use gtk::{Align, Orientation};
 
 use crate::app::App;
-use crate::config::{self, EngineKind, Mode};
+use crate::config::{self, Design, EngineKind, Mode};
 use crate::engine::{Page, PageEvent};
 use crate::sidebar::{self, Icon};
 use crate::storage::Shelf;
@@ -47,9 +47,25 @@ pub struct BrowserWindow {
     favorites_scroll: gtk::ScrolledWindow,
     favorites_more: gtk::MenuButton,
     favorites_overflow: gtk::Box,
-    favorite_buttons: RefCell<Vec<(String, gtk::Button, i32)>>,
+    favorite_buttons: RefCell<Vec<(gtk::Button, i32)>>,
+    favorite_entries: RefCell<Vec<crate::storage::Entry>>,
+    visible_favorites: Cell<usize>,
+    overflow_loaded: Cell<usize>,
+    overflow_pending: Cell<bool>,
     favorites_fit_pending: Cell<bool>,
     strip: gtk::Box,
+    tab_header: gtk::HeaderBar,
+    nav_header: gtk::HeaderBar,
+    top_slot: gtk::Box,
+    classic_slot: gtk::Box,
+    rail: gtk::Box,
+    rail_tools: gtk::Box,
+    rail_toggle: gtk::Button,
+    rail_hidden: Cell<bool>,
+    design: Cell<Option<Design>>,
+    reload_stop: Cell<bool>,
+    suggestion_timer: RefCell<Option<glib::SourceId>>,
+    suggestion_revision: Cell<u64>,
     dock: gtk::Box,
     dock_stack: gtk::Stack,
     dock_toggles: Vec<(String, gtk::ToggleButton)>,
@@ -96,6 +112,9 @@ impl BrowserWindow {
         nav.add(&back);
         nav.add(&forward);
         let reload = icon_button("view-refresh-symbolic", "Neu laden (Strg+R)");
+        let rail_toggle = icon_button("view-list-symbolic", "Tableiste ein- oder ausblenden");
+        rail_toggle.set_no_show_all(true);
+        header.pack_start(&rail_toggle);
         header.pack_start(&nav);
         header.pack_start(&reload);
         let mode_badge = gtk::Label::new(None);
@@ -141,7 +160,19 @@ impl BrowserWindow {
         circuit_button.set_no_show_all(true);
         header.pack_end(&circuit_button);
 
-        window.set_titlebar(Some(&header));
+        // The titlebar itself stays attached. Move only the tab strip between
+        // slots so live pages (including submitted forms) keep their widgets.
+        let chrome = gtk::Box::new(Orientation::Vertical, 0);
+        let tab_header = gtk::HeaderBar::new();
+        tab_header.set_decoration_layout(Some(":minimize,maximize,close"));
+        tab_header.set_show_close_button(true);
+        tab_header.style_context().add_class("tab-top");
+        let top_slot = gtk::Box::new(Orientation::Horizontal, 0);
+        top_slot.set_hexpand(true);
+        tab_header.set_custom_title(Some(&top_slot));
+        chrome.pack_start(&tab_header, false, false, 0);
+        chrome.pack_start(&header, false, false, 0);
+        window.set_titlebar(Some(&chrome));
         let titlebar = TitleBar::install(&header, &app.config.borrow(), Mode::Normal);
         window.style_context().add_class("poezi");
 
@@ -183,15 +214,12 @@ impl BrowserWindow {
         new_tab.set_relief(gtk::ReliefStyle::None);
         new_tab.set_action_name(Some("win.new-tab"));
         new_tab.style_context().add_class("new-tab");
-        let strip_content = gtk::Box::new(Orientation::Horizontal, 2);
-        strip_content.pack_start(&tabs_box, false, false, 0);
-        strip_content.pack_start(&new_tab, false, false, 0);
         let strip_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::External)
             .vscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_width(true)
             .build();
-        strip_scroll.add(&strip_content);
+        strip_scroll.add(&tabs_box);
         let ram_label = gtk::Label::new(None);
         ram_label.style_context().add_class("ram-label");
         ram_label.set_tooltip_text(Some("Arbeitsspeicher von PoeziBrowse insgesamt (alle Prozesse)"));
@@ -202,7 +230,9 @@ impl BrowserWindow {
         split_exit.set_no_show_all(true);
         let strip = gtk::Box::new(Orientation::Horizontal, 6);
         strip.style_context().add_class("tab-strip");
-        strip.pack_start(&strip_scroll, true, true, 0);
+        // Keep the new-tab action in reach even when the tab list overflows.
+        strip.pack_start(&strip_scroll, false, true, 0);
+        strip.pack_start(&new_tab, false, false, 0);
         strip.pack_end(&ram_label, false, false, 0);
         strip.pack_end(&split_exit, false, false, 0);
 
@@ -339,12 +369,32 @@ impl BrowserWindow {
         content.pack_start(&split, true, true, 0);
         content.pack_start(&find_revealer, false, false, 0);
         let body = gtk::Box::new(Orientation::Horizontal, 0);
+        let rail = gtk::Box::new(Orientation::Vertical, 6);
+        rail.style_context().add_class("pc-rail");
+        let rail_name = gtk::Label::new(Some(config::APP_NAME));
+        rail_name.style_context().add_class("rail-name");
+        rail.pack_start(&rail_name, false, false, 0);
+        let tools = gtk::Box::new(Orientation::Horizontal, 0);
+        for (action, icon, tip) in [
+            ("win.new-tab", "list-add-symbolic", "Neuer Tab"),
+            ("win.bookmarks", "starred-symbolic", "Lesezeichen"),
+            ("win.history", "document-open-recent-symbolic", "Verlauf"),
+            ("win.downloads", "folder-download-symbolic", "Downloads"),
+            ("win.settings", "emblem-system-symbolic", "Einstellungen"),
+        ] {
+            let b = icon_button(icon, tip);
+            b.set_action_name(Some(action));
+            tools.pack_start(&b, true, true, 0);
+        }
+        rail.pack_start(&tools, false, false, 0);
         body.pack_start(&sidebar, false, false, 0);
+        body.pack_start(&rail, false, false, 0);
         body.pack_start(&panel_holder, false, false, 0);
         body.pack_start(&content, true, true, 0);
         let root = gtk::Box::new(Orientation::Vertical, 0);
         root.pack_start(&favorites_bar, false, false, 0);
-        root.pack_start(&strip, false, false, 0);
+        let classic_slot = gtk::Box::new(Orientation::Horizontal, 0);
+        root.pack_start(&classic_slot, false, false, 0);
         root.pack_start(&body, true, true, 0);
         window.add(&root);
 
@@ -373,8 +423,24 @@ impl BrowserWindow {
             favorites_more,
             favorites_overflow,
             favorite_buttons: RefCell::new(Vec::new()),
+            favorite_entries: RefCell::new(Vec::new()),
+            visible_favorites: Cell::new(0),
+            overflow_loaded: Cell::new(0),
+            overflow_pending: Cell::new(false),
             favorites_fit_pending: Cell::new(false),
             strip,
+            tab_header,
+            nav_header: header,
+            top_slot,
+            classic_slot,
+            rail,
+            rail_tools: tools,
+            rail_toggle,
+            rail_hidden: Cell::new(false),
+            design: Cell::new(None),
+            reload_stop: Cell::new(false),
+            suggestion_timer: RefCell::new(None),
+            suggestion_revision: Cell::new(0),
             dock: dock.clone(),
             dock_stack: dock_stack.clone(),
             dock_toggles,
@@ -405,7 +471,16 @@ impl BrowserWindow {
         this.connect_ui(&find_prev, &find_next, &find_close);
         this.connect_panels(&clear_history, &open_folder);
         this.add_actions();
+        let w = this.weak();
+        this.rail_toggle.connect_clicked(move |_| with(&w, |w| {
+            w.rail_hidden.set(!w.rail_hidden.get());
+            w.layout_changed();
+        }));
         this.window.show_all();
+        chrome.show_all();
+        this.strip.show_all();
+        let w = this.weak();
+        overflow_popover.connect_show(move |_| with(&w, |w| w.fill_favorites_overflow()));
         this.rebuild_favorites();
         this.apply_animation_speed(&app.config.borrow());
         let w = this.weak();
@@ -445,6 +520,7 @@ impl BrowserWindow {
         let w = self.weak();
         self.entry.connect_activate(move |entry| {
             with(&w, |w| {
+                w.cancel_suggestions();
                 let uri = config::resolve_input_for(&entry.text(), &w.app.config.borrow(), w.current_mode());
                 w.load_in_current(&uri);
             })
@@ -463,9 +539,7 @@ impl BrowserWindow {
         let w = self.weak();
         self.entry.connect_changed(move |entry| {
             with(&w, |w| {
-                if entry.has_focus() {
-                    w.fill_suggestions(&entry.text());
-                }
+                w.schedule_suggestions(entry);
             })
         });
         let w = self.weak();
@@ -489,8 +563,7 @@ impl BrowserWindow {
         let w = self.weak();
         self.password_button.connect_clicked(move |button| {
             with(&w, |w| {
-                let view = w.current_tab().and_then(|t| t.page.borrow().as_ref().and_then(|p| p.webview()));
-                w.app.passwords.button_clicked(w.window.upcast_ref(), button, view, w.current_mode());
+                w.password_clicked(button);
             })
         });
 
@@ -504,6 +577,7 @@ impl BrowserWindow {
                     return;
                 }
                 if let Some(tab) = w.tab_by_widget(child) {
+                    w.cancel_suggestions();
                     if w.split.borrow().is_some() && !w.split_contains(tab.id) {
                         w.exit_split();
                     }
@@ -528,6 +602,19 @@ impl BrowserWindow {
             })
         });
 
+        // The notebook can switch pages before GTK has measured a newly
+        // inserted tab. Recheck once the scroll range changes, not on user scroll.
+        for adjustment in [self.strip_scroll.hadjustment(), self.strip_scroll.vadjustment()] {
+            let w = self.weak();
+            adjustment.connect_changed(move |_| {
+                let w = w.clone();
+                glib::idle_add_local_once(move || with(&w, |w| {
+                    if let Some(tab) = w.current_tab() {
+                        w.scroll_to_tab(&tab);
+                    }
+                }));
+            });
+        }
         let w = self.weak();
         self.strip_scroll.connect_scroll_event(move |scroll, event| {
             let delta = match event.direction() {
@@ -539,6 +626,9 @@ impl BrowserWindow {
                 }
                 _ => 0.0,
             };
+            if w.upgrade().is_some_and(|w| w.design.get() == Some(Design::Side)) {
+                return glib::Propagation::Proceed;
+            }
             let adj = scroll.hadjustment();
             if adj.upper() - adj.page_size() > 1.0 {
                 adj.set_value(adj.value() + delta * 60.0);
@@ -764,7 +854,8 @@ impl BrowserWindow {
     fn add_actions(self: &Rc<Self>) {
         let actions: &[(&str, fn(&Rc<BrowserWindow>))] = &[
             ("new-tab", |w| {
-                w.open_tab(&w.app.homepage(Mode::Normal), false);
+                let mode = w.current_mode();
+                w.open_tab_in(&w.app.homepage(mode), false, mode);
                 w.focus_location();
             }),
             ("new-private-tab", |w| {
@@ -821,18 +912,18 @@ impl BrowserWindow {
             ("history", |w| w.toggle_panel("history")),
             ("bookmarks", |w| w.toggle_panel("bookmarks")),
             ("toggle-sidebar", |w| {
-                let show = !w.app.config.borrow().show_sidebar;
-                w.app.set_layout_option(|c| c.show_sidebar = show);
+                w.app.set_layout_option(|c| c.show_sidebar = !c.show_sidebar);
             }),
             ("toggle-favorites", |w| {
-                let show = !w.app.config.borrow().show_favorites;
-                w.app.set_layout_option(|c| c.show_favorites = show);
+                w.app.set_layout_option(|c| c.show_favorites = !c.show_favorites);
             }),
             ("settings", |w| {
                 w.open_tab("poezi://settings", false);
             }),
             ("passwords", |w| {
-                w.app.passwords.manager_window(w.window.upcast_ref());
+                if w.current_mode() != Mode::Tor {
+                    w.app.passwords.manager_window(w.window.upcast_ref());
+                }
             }),
             ("about", |w| {
                 w.open_tab("poezi://about", false);
@@ -907,6 +998,9 @@ impl BrowserWindow {
             }
         });
         self.enable_tab_drag(&tab);
+        if !background && !self.tabs.borrow().is_empty() {
+            self.fade_in(&tab.label);
+        }
 
         self.tabs.borrow_mut().push(tab.clone());
         if !background {
@@ -936,7 +1030,7 @@ impl BrowserWindow {
         tab.label.connect_drag_end(move |_, _| with(&w, |w| w.dragged_tab.set(None)));
         let w = self.weak();
         let t = Rc::downgrade(tab);
-        tab.label.connect_drag_data_received(move |label, _, x, _, _, _, _| {
+        tab.label.connect_drag_data_received(move |label, _, x, y, _, _, _| {
             let (Some(w), Some(target)) = (w.upgrade(), t.upgrade()) else { return };
             let Some(source_id) = w.dragged_tab.get() else { return };
             if source_id == target.id {
@@ -946,7 +1040,11 @@ impl BrowserWindow {
             if target.mode != source.mode {
                 return;
             }
-            let width = label.allocated_width().max(1);
+            let (x, width) = if w.design.get() == Some(Design::Side) {
+                (y, label.allocated_height().max(1))
+            } else {
+                (x, label.allocated_width().max(1))
+            };
             if x > width / 4 && x < width * 3 / 4 {
                 w.enter_split(&source, &target);
                 return;
@@ -1062,8 +1160,11 @@ impl BrowserWindow {
 
     fn scroll_to_tab(&self, tab: &Rc<Tab>) {
         let alloc = tab.label.allocation();
-        let adj = self.strip_scroll.hadjustment();
-        adj.clamp_page(alloc.x() as f64, (alloc.x() + alloc.width()) as f64);
+        if self.design.get() == Some(Design::Side) {
+            self.strip_scroll.vadjustment().clamp_page(alloc.y() as f64, (alloc.y() + alloc.height()) as f64);
+        } else {
+            self.strip_scroll.hadjustment().clamp_page(alloc.x() as f64, (alloc.x() + alloc.width()) as f64);
+        }
     }
 
     fn connect_page(self: &Rc<Self>, tab: &Rc<Tab>, page: &dyn Page) {
@@ -1145,7 +1246,7 @@ impl BrowserWindow {
     pub fn tabs(&self) -> Vec<Rc<Tab>> {
         let tabs = self.tabs.borrow();
         let mut ordered: Vec<Rc<Tab>> = tabs.clone();
-        ordered.sort_by_key(|t| self.notebook.page_num(&t.container).unwrap_or(u32::MAX));
+        ordered.sort_by_cached_key(|t| self.notebook.page_num(&t.container).unwrap_or(u32::MAX));
         ordered
     }
 
@@ -1300,6 +1401,33 @@ impl BrowserWindow {
         }
         let current = self.notebook.current_page().unwrap_or(0) as i32;
         self.notebook.set_current_page(Some(((current + delta).rem_euclid(pages)) as u32));
+    }
+
+    fn password_clicked(self: &Rc<Self>, button: &gtk::Button) {
+        let Some(tab) = self.current_tab() else { return };
+        if tab.mode == Mode::Tor { return; }
+        let uri = tab.uri();
+        let view = tab.page.borrow().as_ref().and_then(|page| page.webview());
+        if let Ok(mut url) = url::Url::parse(&uri) {
+            let http = url.scheme() == "http";
+            if (http || (view.is_none() && url.scheme() == "https")) && url.host().is_some()
+                && url.username().is_empty() && url.password().is_none() {
+                if http && url.set_scheme("https").is_err() { return; }
+                let origin = url.origin().ascii_serialization();
+                let reason = if http { "Die aktuelle Seite verwendet unverschlüsseltes HTTP." }
+                    else { "In Chromium ist das Ausfüllen nicht verfügbar." };
+                let prompt = format!("{reason} {origin} in einem neuen WebKit-Tab öffnen? Dort den Schlüssel erneut anklicken.");
+                let weak = self.weak();
+                self.show_prompt(&prompt, "In WebKit öffnen", "Abbrechen", move |yes| {
+                    let Some(w) = weak.upgrade() else { return };
+                    if yes && w.current_tab().is_some_and(|t| t.id == tab.id && t.uri() == uri) {
+                        w.open_tab_with(url.as_str(), false, EngineKind::Webkit, tab.mode);
+                    }
+                });
+                return;
+            }
+        }
+        self.app.passwords.button_clicked(self.window.upcast_ref(), button, view, tab.mode);
     }
 
     fn switch_engine(self: &Rc<Self>) {
@@ -1468,13 +1596,29 @@ impl BrowserWindow {
                 });
             }
             PageEvent::CloseRequested => {
+                // Script-created popups can close themselves. Keep user tabs open.
+                let user_tab = tab.opener.borrow().upgrade().is_none();
+                if user_tab && tab.engine() == Some(EngineKind::Webkit) { return; }
                 let w = Rc::downgrade(self);
                 let t = Rc::downgrade(tab);
                 let generation = tab.generation.get();
                 glib::idle_add_local_once(move || {
                     if let (Some(w), Some(t)) = (w.upgrade(), t.upgrade()) {
                         if t.generation.get() == generation && w.tabs.borrow().iter().any(|x| x.id == t.id) {
-                            w.close_tab(&t);
+                            if user_tab {
+                                // CEF has already closed the web view. Keep the address and a manual reload.
+                                if let Some(page) = t.detach() {
+                                    *t.snapshot.borrow_mut() = Some(Snapshot {
+                                        uri: page.uri().filter(|s| !s.is_empty()).unwrap_or_else(|| t.last_uri.borrow().clone()),
+                                        title: t.last_title.borrow().clone(), engine: page.engine(), state: None,
+                                    });
+                                    w.show_placeholder_text(&t, "Die Seite wurde geschlossen.", "Neu laden");
+                                    t.refresh_label();
+                                    w.update_toolbar();
+                                }
+                            } else {
+                                w.close_tab(&t);
+                            }
                         }
                     }
                 });
@@ -1580,8 +1724,11 @@ impl BrowserWindow {
     }
 
     pub fn apply_animation_speed(&self, config: &crate::config::Config) {
-        let ms = config.animation_speed.millis();
+        let ms = config.motion_ms();
         self.find_revealer.set_transition_duration(ms);
+        self.view_stack.set_transition_duration(ms);
+        self.panel_stack.set_transition_duration(ms);
+        self.dock_stack.set_transition_duration(ms);
     }
 
     pub fn update_toolbar(&self) {
@@ -1591,11 +1738,13 @@ impl BrowserWindow {
         self.back.set_sensitive(page.is_some_and(|p| p.can_go_back()));
         self.forward.set_sensitive(page.is_some_and(|p| p.can_go_forward()));
         let loading = page.is_some_and(|p| p.is_loading());
-        self.reload.set_image(Some(&gtk::Image::from_icon_name(
+        if self.reload_stop.replace(loading) != loading {
+            self.reload.set_image(Some(&gtk::Image::from_icon_name(
             Some(if loading { "process-stop-symbolic" } else { "view-refresh-symbolic" }),
             gtk::IconSize::Button,
         )));
-        self.reload.set_tooltip_text(Some(if loading { "Laden abbrechen" } else { "Neu laden (Strg+R)" }));
+            self.reload.set_tooltip_text(Some(if loading { "Laden abbrechen" } else { "Neu laden (Strg+R)" }));
+        }
         if !loading {
             self.entry.set_progress_fraction(0.0);
         }
@@ -1605,7 +1754,9 @@ impl BrowserWindow {
         self.update_password_button();
         if !self.entry.has_focus() {
             let shown = if uri.starts_with("poezi://start") || uri.starts_with("poezi://tor") { "" } else { uri.as_str() };
-            self.entry.set_text(shown);
+            if self.entry.text().as_str() != shown {
+                self.entry.set_text(shown);
+            }
         }
         drop(page_ref);
         self.update_title();
@@ -1673,16 +1824,50 @@ impl BrowserWindow {
         self.with_page(|p| p.reload(false));
     }
 
-    fn fill_suggestions(&self, text: &str) {
+    fn cancel_suggestions(&self) {
+        if let Some(id) = self.suggestion_timer.borrow_mut().take() {
+            id.remove();
+        }
+        self.suggestion_revision.set(self.suggestion_revision.get().wrapping_add(1));
         self.suggestions.clear();
-        if !self.app.config.borrow().address_suggestions {
+    }
+
+    fn schedule_suggestions(self: &Rc<Self>, entry: &gtk::Entry) {
+        self.cancel_suggestions();
+        if !entry.has_focus() || !self.app.config.borrow().address_suggestions {
             return;
         }
-        let text = text.trim();
-        if text.is_empty() {
-            return;
-        }
-        for e in self.app.storage.suggest(text, 8, self.current_mode().into()) {
+        let query = entry.text().trim().to_owned();
+        if query.is_empty() { return; }
+        let revision = self.suggestion_revision.get();
+        let mode = self.current_mode();
+        let w = self.weak();
+        let timer = glib::timeout_add_local_once(std::time::Duration::from_millis(65), move || {
+            let Some(win) = w.upgrade() else { return };
+            win.suggestion_timer.borrow_mut().take();
+            if !win.entry.has_focus() || win.current_mode() != mode { return; }
+            let Some(path) = win.app.storage.reader_path() else {
+                win.show_suggestions(win.app.storage.suggest(&query, 8, mode.into()));
+                return;
+            };
+            // Search a read-only connection off the GTK loop. A tab change,
+            // another keystroke or an accepted URL invalidates outstanding work.
+            glib::MainContext::default().spawn_local(async move {
+                let hits = gio::spawn_blocking(move || {
+                    crate::storage::Storage::read_suggestions(&path, &query, mode.into())
+                }).await;
+                let (Some(win), Ok(hits)) = (w.upgrade(), hits) else { return };
+                if win.suggestion_revision.get() == revision && win.entry.has_focus()
+                    && win.current_mode() == mode && win.app.config.borrow().address_suggestions {
+                    win.show_suggestions(hits);
+                }
+            });
+        });
+        self.suggestion_timer.replace(Some(timer));
+    }
+
+    fn show_suggestions(&self, hits: Vec<crate::storage::Entry>) {
+        for e in hits {
             let title = if e.title.is_empty() { e.url.clone() } else { e.title.clone() };
             let markup = format!(
                 "{}  <span alpha=\"60%\" size=\"small\">{}</span>",
@@ -1690,6 +1875,9 @@ impl BrowserWindow {
                 glib::markup_escape_text(&e.url)
             );
             self.suggestions.insert_with_values(None, &[(0, &markup), (1, &e.url)]);
+        }
+        if let Some(completion) = self.entry.completion() {
+            completion.complete();
         }
     }
 
@@ -1742,6 +1930,10 @@ impl BrowserWindow {
     }
 
     fn show_panel(self: &Rc<Self>, name: &str) {
+        if self.current_mode() == Mode::Tor && name == "history" {
+            self.hide_panel();
+            return;
+        }
         match name {
             "bookmarks" => self.refresh_bookmarks_panel(),
             "history" => self.refresh_history_panel(),
@@ -1749,6 +1941,7 @@ impl BrowserWindow {
         }
         self.panel_stack.set_visible_child_name(name);
         self.panel_holder.show();
+        self.fade_in(&self.panel_holder);
         self.sync_toggles(Some(name));
     }
 
@@ -1768,31 +1961,28 @@ impl BrowserWindow {
     fn open_from_panel(self: &Rc<Self>, url: &str, event: &gtk::gdk::EventButton) {
         let new_tab = event.button() == 2 || event.state().contains(gtk::gdk::ModifierType::CONTROL_MASK);
         if new_tab {
-            self.open_tab(url, true);
+            self.open_tab_in(url, true, self.current_mode());
         } else {
             self.load_in_current(url);
         }
     }
 
     pub fn refresh_bookmarks_panel(self: &Rc<Self>) {
-        let list = &self.bookmarks_panel.list;
-        for child in list.children() {
-            list.remove(&child);
-        }
         let search = self.bookmarks_panel.search.as_ref().map(|s| s.text().to_lowercase()).unwrap_or_default();
         let shelf = Shelf::from(self.current_mode());
-        for e in self.app.storage.bookmarks(shelf).into_iter().rev() {
-            if !search.is_empty() && !e.title.to_lowercase().contains(&search) && !e.url.to_lowercase().contains(&search) {
-                continue;
-            }
+        let entries = self.app.storage.bookmarks(shelf).into_iter().rev().filter(move |e| {
+            search.is_empty() || e.title.to_lowercase().contains(&search) || e.url.to_lowercase().contains(&search)
+        });
+        let window = self.weak();
+        self.bookmarks_panel.replace_rows(entries.map(move |e| {
             let row = sidebar::entry_row(&e.title, &e.url, None);
-            let w = self.weak();
+            let w = window.clone();
             let url = e.url.clone();
             row.open.connect_button_press_event(move |_, event| {
                 with(&w, |w| w.open_from_panel(&url, event));
                 glib::Propagation::Stop
             });
-            let w = self.weak();
+            let w = window.clone();
             let url = e.url.clone();
             row.open.connect_button_release_event(move |_, event| {
                 if event.button() == 3 {
@@ -1801,46 +1991,42 @@ impl BrowserWindow {
                 glib::Propagation::Proceed
             });
             row.open.set_tooltip_text(Some(&format!("{}\nRechtsklick: umbenennen", e.url)));
-            let w = self.weak();
-            let url = e.url.clone();
+            let w = window.clone();
             row.remove.connect_clicked(move |_| {
                 with(&w, |w| {
-                    w.app.storage.remove_bookmark(shelf, &url);
+                    w.app.storage.remove_bookmark(shelf, &e.url);
                     w.app.bookmarks_changed();
                 })
             });
-            list.add(&row.row);
-        }
+            row.row
+        }));
     }
 
     pub fn refresh_history_panel(self: &Rc<Self>) {
-        let list = &self.history_panel.list;
-        for child in list.children() {
-            list.remove(&child);
-        }
         let search = self.history_panel.search.as_ref().map(|s| s.text().to_string()).unwrap_or_default();
-        for e in self.app.storage.history(&search, 300) {
+        let entries = self.app.storage.history(&search, 300);
+        let window = self.weak();
+        self.history_panel.replace_rows(entries.into_iter().map(move |e| {
             let when = glib::DateTime::from_unix_local(e.time)
                 .ok()
                 .and_then(|d| d.format("%d.%m. %H:%M").ok())
                 .map(|s| s.to_string());
             let row = sidebar::entry_row(&e.title, &e.url, when.as_deref());
-            let w = self.weak();
+            let w = window.clone();
             let url = e.url.clone();
             row.open.connect_button_press_event(move |_, event| {
                 with(&w, |w| w.open_from_panel(&url, event));
                 glib::Propagation::Stop
             });
-            let w = self.weak();
-            let url = e.url.clone();
+            let w = window.clone();
             row.remove.connect_clicked(move |_| {
                 with(&w, |w| {
-                    w.app.storage.delete_history_entry(&url);
+                    w.app.storage.delete_history_entry(&e.url);
                     w.app.history_changed();
                 })
             });
-            list.add(&row.row);
-        }
+            row.row
+        }));
     }
 
     pub fn history_changed(self: &Rc<Self>) {
@@ -1865,6 +2051,13 @@ impl BrowserWindow {
         self.favorite_buttons.borrow_mut().clear();
         let shelf = Shelf::from(self.current_mode());
         self.favorites_shelf.set(shelf);
+        self.visible_favorites.set(0);
+        self.clear_overflow();
+        self.favorites_more.hide();
+        self.favorite_entries.borrow_mut().clear();
+        if !self.app.config.borrow().show_favorites {
+            return;
+        }
         let bookmarks = self.app.storage.bookmarks(shelf);
         if bookmarks.is_empty() {
             let hint = gtk::Label::new(Some(if shelf == Shelf::Tor {
@@ -1875,16 +2068,8 @@ impl BrowserWindow {
             hint.style_context().add_class("favorites-hint");
             self.favorites.pack_start(&hint, false, false, 6);
         }
-        let favicons = if shelf == Shelf::Tor { None } else { self.app.favicon_database() };
-        for e in bookmarks.into_iter().rev() {
-            let button = self.favorite_button(&e, favicons.as_ref(), false);
-            self.favorites.pack_start(&button, false, false, 0);
-            button.show_all();
-            let width = button.preferred_width().1;
-            self.favorite_buttons.borrow_mut().push((e.url.clone(), button, width));
-        }
+        self.favorite_entries.replace(bookmarks.into_iter().rev().collect());
         self.favorites.show_all();
-        self.rebuild_favorites_overflow(0);
         self.schedule_favorites_fit();
     }
 
@@ -1906,9 +2091,10 @@ impl BrowserWindow {
         bx.pack_start(&label, in_menu, in_menu, 0);
         button.add(&bx);
         if let Some(db) = favicons {
-            let icon = icon.clone();
+            let icon = icon.downgrade();
             let scale = self.window.scale_factor();
             webkit2gtk::FaviconDatabaseExt::favicon(db, &e.url, None::<&gio::Cancellable>, move |result| {
+                let Some(icon) = icon.upgrade() else { return };
                 if let Ok(surface) = result {
                     if let Ok(image) = gtk::cairo::ImageSurface::try_from(surface) {
                         if let Some(pixbuf) = gtk::gdk::pixbuf_get_from_surface(&image, 0, 0, image.width(), image.height()) {
@@ -1932,11 +2118,11 @@ impl BrowserWindow {
                 }
                 match event.button() {
                     1 if event.state().contains(gtk::gdk::ModifierType::CONTROL_MASK) => {
-                        w.open_tab(&url, true);
+                        w.open_tab_in(&url, true, w.current_mode());
                     }
                     1 => w.load_in_current(&url),
                     2 => {
-                        w.open_tab(&url, true);
+                        w.open_tab_in(&url, true, w.current_mode());
                     }
                     3 => w.favorite_menu(&url, event),
                     _ => {}
@@ -1991,44 +2177,74 @@ impl BrowserWindow {
 
     fn fit_favorites(self: &Rc<Self>) {
         let available = self.favorites_scroll.allocated_width();
-        if available <= 1 {
+        if available <= 1 || !self.favorites_bar.is_visible() {
             return;
         }
-        let buttons = self.favorite_buttons.borrow().clone();
+        let entries = self.favorite_entries.borrow();
+        let mut buttons = self.favorite_buttons.borrow_mut();
         let spacing = self.favorites.spacing();
         let mut used = 0;
-        let mut visible = buttons.len();
-        for (i, (_, _, width)) in buttons.iter().enumerate() {
-            used += width + if i > 0 { spacing } else { 0 };
+        let mut visible = 0;
+        // Only materialize the buttons that fit, plus one to measure overflow.
+        // On resize, existing buttons and their favicons can be reused.
+        for (i, entry) in entries.iter().enumerate() {
+            if i == buttons.len() {
+                let db = if self.favorites_shelf.get() == Shelf::Tor { None } else { self.app.favicon_database() };
+                let button = self.favorite_button(entry, db.as_ref(), false);
+                self.favorites.pack_start(&button, false, false, 0);
+                button.show_all();
+                let width = button.preferred_width().1;
+                buttons.push((button, width));
+            }
+            used += buttons[i].1 + if i > 0 { spacing } else { 0 };
             if used > available {
-                visible = i;
                 break;
             }
+            visible += 1;
         }
-        let changed = buttons.iter().enumerate().any(|(i, (_, b, _))| b.is_visible() != (i < visible));
-        if !changed && self.favorites_more.is_visible() == (visible < buttons.len()) {
-            return;
-        }
-        for (i, (_, button, _)) in buttons.iter().enumerate() {
+        for (i, (button, _)) in buttons.iter().enumerate() {
             button.set_visible(i < visible);
         }
-        self.rebuild_favorites_overflow(visible);
+        self.favorites_more.set_visible(visible < entries.len());
+        if self.visible_favorites.replace(visible) != visible {
+            self.clear_overflow();
+        }
+        drop(buttons);
+        drop(entries);
+        self.fill_favorites_overflow();
     }
 
-    fn rebuild_favorites_overflow(self: &Rc<Self>, visible: usize) {
+    fn clear_overflow(&self) {
+        self.overflow_loaded.set(0);
         for child in self.favorites_overflow.children() {
             self.favorites_overflow.remove(&child);
         }
-        let shelf = self.favorites_shelf.get();
-        let bookmarks: Vec<_> = self.app.storage.bookmarks(shelf).into_iter().rev().collect();
-        let hidden: Vec<_> = if self.favorite_buttons.borrow().is_empty() { Vec::new() } else { bookmarks.into_iter().skip(visible).collect() };
-        self.favorites_more.set_visible(!hidden.is_empty());
-        let favicons = if shelf == Shelf::Tor { None } else { self.app.favicon_database() };
-        for e in &hidden {
-            let button = self.favorite_button(e, favicons.as_ref(), true);
-            self.favorites_overflow.pack_start(&button, false, false, 0);
+    }
+
+    fn fill_favorites_overflow(self: &Rc<Self>) {
+        if !self.favorites_more.popover().is_some_and(|p| p.is_visible()) {
+            return;
         }
-        self.favorites_overflow.show_all();
+        let start = self.visible_favorites.get() + self.overflow_loaded.get();
+        let entries = self.favorite_entries.borrow();
+        if start >= entries.len() {
+            return;
+        }
+        let end = (start + 32).min(entries.len());
+        let db = if self.favorites_shelf.get() == Shelf::Tor { None } else { self.app.favicon_database() };
+        for e in &entries[start..end] {
+            let button = self.favorite_button(e, db.as_ref(), true);
+            self.favorites_overflow.pack_start(&button, false, false, 0);
+            button.show_all();
+        }
+        self.overflow_loaded.set(end - self.visible_favorites.get());
+        if end < entries.len() && !self.overflow_pending.replace(true) {
+            let w = self.weak();
+            glib::idle_add_local_once(move || with(&w, |w| {
+                w.overflow_pending.set(false);
+                w.fill_favorites_overflow();
+            }));
+        }
     }
 
     fn favorite_menu(self: &Rc<Self>, url: &str, event: &gtk::gdk::EventButton) {
@@ -2047,7 +2263,7 @@ impl BrowserWindow {
                 w.app.bookmarks_changed();
             })),
             ("In neuem Tab öffnen", Box::new(|w, url| {
-                w.open_tab(url, false);
+                w.open_tab_in(url, false, w.current_mode());
             })),
             ("In privatem Tab öffnen", Box::new(|w, url| {
                 w.open_tab_in(url, false, Mode::Private);
@@ -2057,11 +2273,13 @@ impl BrowserWindow {
                 w.app.bookmarks_changed();
             })),
         ];
+        let mode = self.current_mode();
         for (label, f) in entries {
+            if mode == Mode::Tor && label == "In privatem Tab öffnen" { continue; }
             let item = gtk::MenuItem::with_label(label);
             let w = self.weak();
             let url = url.to_string();
-            item.connect_activate(move |_| with(&w, |w| f(w, &url)));
+            item.connect_activate(move |_| with(&w, |w| { if w.current_mode() == mode { f(w, &url); } }));
             menu.append(&item);
         }
         menu.show_all();
@@ -2109,12 +2327,85 @@ impl BrowserWindow {
         dialog.show_all();
     }
 
+    fn arrange_tabs(self: &Rc<Self>, design: Design) {
+        if self.design.replace(Some(design)) == Some(design) {
+            return;
+        }
+        let side = design == Design::Side;
+        let classic = design == Design::Classic;
+        let top = !side && !classic;
+        let style = self.window.style_context();
+        for d in Design::ALL {
+            style.remove_class(d.id());
+        }
+        style.add_class(design.id());
+        if let Some(parent) = self.strip.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) {
+            parent.remove(&self.strip);
+        }
+        let axis = if side { Orientation::Vertical } else { Orientation::Horizontal };
+        for area in [&self.tabs_box, &self.strip] {
+            area.set_orientation(axis);
+        }
+        self.strip_scroll.set_policy(
+            if side { gtk::PolicyType::Never } else { gtk::PolicyType::External },
+            if side { gtk::PolicyType::Automatic } else { gtk::PolicyType::Never });
+        self.strip_scroll.set_hexpand(side);
+        self.strip_scroll.set_vexpand(side);
+        self.strip.set_hexpand(!side);
+        self.strip.set_vexpand(side);
+        self.rail_hidden.set(false);
+        self.nav_header.set_show_close_button(!top);
+        self.nav_header.set_decoration_layout(Some(if classic { "close,minimize,maximize:" } else { ":minimize,maximize,close" }));
+        self.tab_header.set_visible(top);
+        self.rail_toggle.set_visible(side);
+        self.classic_slot.set_visible(classic);
+        let parent = if side { &self.rail } else if classic { &self.classic_slot } else { &self.top_slot };
+        parent.pack_start(&self.strip, true, true, 0);
+        self.ram_label.set_visible(classic || side);
+        if let Some(tab) = self.current_tab() {
+            let t = Rc::downgrade(&tab);
+            let w = self.weak();
+            glib::idle_add_local_once(move || {
+                if let (Some(t), Some(w)) = (t.upgrade(), w.upgrade()) {
+                    w.scroll_to_tab(&t);
+                }
+            });
+        }
+    }
+
+    fn fade_in(&self, widget: &impl IsA<gtk::Widget>) {
+        let ms = self.app.config.borrow().motion_ms();
+        if ms == 0 { return; }
+        let widget = widget.upcast_ref::<gtk::Widget>();
+        let begin = glib::monotonic_time();
+        widget.set_opacity(0.35);
+        widget.add_tick_callback(move |widget, clock| {
+            let t = ((clock.frame_time() - begin) as f64 / (ms as f64 * 1000.)).clamp(0., 1.);
+            widget.set_opacity(1.0 - 0.65 * (1.0 - t).powi(3));
+            if t >= 1.0 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+        });
+    }
+
     pub fn layout_changed(self: &Rc<Self>) {
         let config = self.app.config.borrow();
+        let change = self.design.get().is_some_and(|d| d != config.design);
+        let sidebar_visible = self.sidebar.is_visible();
+        let rail_visible = self.rail.is_visible();
+        self.arrange_tabs(config.design);
         let full = self.fullscreen.get();
+        let was_visible = self.favorites_bar.is_visible();
         self.favorites_bar.set_visible(config.show_favorites && !full);
+        if !was_visible && self.favorites_bar.is_visible() {
+            self.rebuild_favorites();
+            self.fade_in(&self.favorites_bar);
+        }
         self.sidebar.set_visible(config.show_sidebar && !full);
+        self.rail_tools.set_visible(!config.show_sidebar);
+        self.rail.set_visible(config.design == Design::Side && !self.rail_hidden.get() && !full);
         self.strip.set_visible(!full);
+        if change && !full { self.fade_in(&self.strip); }
+        if !sidebar_visible && self.sidebar.is_visible() { self.fade_in(&self.sidebar); }
+        if !rail_visible && self.rail.is_visible() { self.fade_in(&self.rail); }
         if full || !config.show_sidebar {
             self.panel_holder.hide();
             self.sync_toggles(None);
@@ -2292,6 +2583,22 @@ impl BrowserWindow {
     fn update_mode_look(&self, mode: Mode) {
         self.titlebar.set_mode(mode);
         self.circuit_button.set_visible(mode == Mode::Tor);
+        self.password_button.set_sensitive(mode != Mode::Tor);
+        if mode == Mode::Tor {
+            for prompt in self.prompt_holder.children() { self.prompt_holder.remove(&prompt); }
+        }
+        for name in ["passwords", "history"] {
+            if let Some(action) = self.window.lookup_action(name).and_then(|a| a.downcast::<gio::SimpleAction>().ok()) {
+                action.set_enabled(mode != Mode::Tor);
+            }
+        }
+        for (name, button) in &self.panel_toggles {
+            if name == "history" { button.set_sensitive(mode != Mode::Tor); }
+        }
+        if mode == Mode::Tor && self.panel_holder.is_visible()
+            && self.panel_stack.visible_child_name().as_deref() == Some("history") {
+            self.hide_panel();
+        }
         if Shelf::from(mode) != self.favorites_shelf.get() {
             if let Some(me) = self.me.upgrade() {
                 me.rebuild_favorites();
@@ -2299,6 +2606,12 @@ impl BrowserWindow {
                     me.refresh_bookmarks_panel();
                 }
             }
+        }
+        let badge = self.mode_badge.style_context();
+        if mode == Mode::Normal && self.design.get() != Some(Design::Classic) {
+            badge.add_class("engine-badge");
+        } else {
+            badge.remove_class("engine-badge");
         }
         match mode {
             Mode::Normal => {

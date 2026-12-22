@@ -1,5 +1,5 @@
 (() => {
-  if (window.top !== window || window.__poeziPasswords) return;
+  if (window.top !== window || window.__poeziPasswords || location.protocol !== 'https:' || !window.isSecureContext) return;
   window.__poeziPasswords = true;
   const post = (message) => {
     try { window.webkit.messageHandlers.poeziPw.postMessage(JSON.stringify(message)); } catch (e) {}
@@ -9,8 +9,13 @@
     const s = getComputedStyle(el);
     return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05;
   };
+  const secureForm = (field) => {
+    if (!field.form) return true;
+    try { return new URL(field.form.action || location.href, location.href).protocol === 'https:'; }
+    catch (_) { return false; }
+  };
   const passwordFields = () => Array.from(document.querySelectorAll('input[type=password]'))
-    .filter((f) => !f.disabled && !f.readOnly && visible(f));
+    .filter((f) => !f.disabled && !f.readOnly && visible(f) && secureForm(f));
   const textTypes = ['text', 'email', 'tel', ''];
   const usernameFor = (pw) => {
     const scope = pw.form || document;
@@ -42,6 +47,7 @@
     const pw = fields[0];
     const user = usernameFor(pw);
     if (user && username) setValue(user, username);
+    if (!pw.isConnected || !visible(pw) || !secureForm(pw)) return false;
     setValue(pw, password);
     return true;
   };

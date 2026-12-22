@@ -1,5 +1,6 @@
 mod app;
 mod blocker;
+mod colors;
 mod config;
 mod cookies;
 mod countries;
@@ -26,6 +27,10 @@ fn main() -> gtk::glib::ExitCode {
     #[cfg(feature = "cef")]
     if let Some(code) = engine::chromium::execute_subprocess() {
         std::process::exit(code);
+    }
+    if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
+        println!("{} {}", config::APP_NAME, env!("CARGO_PKG_VERSION"));
+        return gtk::glib::ExitCode::SUCCESS;
     }
     let startup_config = config::Config::load();
     #[cfg(feature = "cef")]
@@ -88,7 +93,7 @@ fn main() -> gtk::glib::ExitCode {
     gtk::glib::set_application_name(config::APP_NAME);
     gtk::glib::set_prgname(Some("poezibrowse"));
 
-    let app = App::new(&gtk_app);
+    let app = App::new(&gtk_app, startup_config);
     let a = app.clone();
     gtk_app.connect_startup(move |gtk_app| {
         set_accels(gtk_app);

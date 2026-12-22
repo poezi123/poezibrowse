@@ -1,3 +1,32 @@
+<p align="center"><img src="packaging/linux/io.github.poezi123.PoeziBrowse.svg" width="64" alt="PoeziBrowse"></p>
+
+## PoeziBrowse 0.10.1 für Garuda und Arch Linux
+
+Paket und Befehl heißen `poezibrowse`. Diese Version verwendet das bestehende PoeziBrowse-Profil unter `~/.config/poezibrowse`, `~/.local/share/poezibrowse` und `~/.cache/poezibrowse`. Die separate Testversion behält ihr eigenes Profil.
+
+```sh
+sudo pacman -U ./poezibrowse-0.10.1-1-x86_64.pkg.tar.zst
+poezibrowse
+```
+
+### Oberfläche
+
+Unter **Einstellungen → Design** zwischen A · Kompakt, B · Glas (Vorgabe), C · Seitenleiste, D · Kombi und E · Klassisch wechseln. Alle Designs teilen sich die Schalter für die Favoritenleiste und die linke Seitenleiste. Die Favoriten auf der Startseite haben eine eigene Einstellung. Unter **Farben** eine der sechs Paletten auswählen oder Akzent, Leisten und Startseite einzeln anpassen. **Original** stellt die jeweiligen Designfarben wieder her. Mit **Speichern** übernehmen. Ein eigenes Hintergrundbild hat Vorrang. Der Sparmodus schaltet Animationen ab.
+
+### Passwörter und Verbindungen
+
+- In neuen Profilen ist **Nie – jedes Mal fragen** voreingestellt. **Bis PoeziBrowse geschlossen wird** nutzt den Arbeitsspeicher. **Bis zu 7 Tage** setzt TPM 2.0 und eine erfolgreiche benutzergebundene Ver- und Entschlüsselung mit systemd-creds voraus. Andernfalls gilt die Eingabe für den einzelnen Vorgang. Alte automatisch verschlüsselte Master-Passwörter werden nach dem Update nicht geladen. Halte dein Master-Passwort bereit. Die KDBX-Datei bleibt erhalten.
+- Der Schlüsselbund ist eine Ausweichmöglichkeit für Cookie- und Indexschlüssel. Zum Hinzufügen oder Ändern von Einträgen ist das Paket `keepassxc` erforderlich.
+- Im WebKit-Tab den Schlüssel anklicken. Ein Eintrag für eine übergeordnete Domain erfordert eine Bestätigung für die angezeigte HTTPS-Adresse. Bei HTTP oder Chromium bietet PoeziBrowse einen neuen WebKit-Tab mit HTTPS an. Cookies und der aktuelle Formularinhalt werden beim Enginewechsel nicht übertragen.
+- Direkt eingegebene lokale Adressen wie `localhost:3000` bleiben erreichbar. Ein Tor-Tab blockiert lokale Ziele, nutzt temporären Webspeicher und bietet keinen Passwortmanager. Zum Verbinden wird das Paket `tor` benötigt. Tor-Favoriten und Downloads bleiben erhalten. PoeziBrowse bietet nicht die Anonymitätseigenschaften des Tor Browsers.
+- WebKit ist voreingestellt. Die optionale Chromium-Engine fordert die Linux-Sandbox an. Schlägt die Vorprüfung fehl, öffnet PoeziBrowse die Seite in WebKit.
+
+Quellcode und Build-Dateien liegen nach der Installation in `/usr/share/doc/poezibrowse/Quellcode.tar.gz`. Für die Installation ist kein Patch nötig. Zum Bauen aus diesem Checkout im Verzeichnis `packaging/arch` den Befehl `makepkg -si` ausführen. Für lokale Prüfungen siehe `tests/navigation_smoke.py`, `tests/tor_offline.py` und `tests/interaction_bench.py`.
+
+---
+
+## Dokumentation der Vorversion PoeziBrowse 0.9.2
+
 <p align="center">
   <img src="docs/icon.png" width="128" alt="PoeziBrowse-Logo">
 </p>
@@ -202,8 +231,7 @@ Wenn beide Engines eingebaut sind, zeigt die Leiste neben „Neu laden“ die ak
 Die interne Startseite verwendet WebKit. Für die erste Webseite im normalen Tab gilt
 **Einstellungen → Engine für neue Tabs**. Private und Tor-Tabs bleiben in WebKit.
 **Menü → In anderer Engine öffnen** lässt den bisherigen Tab offen. Cookies und laufende
-Anmeldungen werden nicht übertragen. Der optionale Chromium-Build verwendet derzeit weder
-die CEF-Sandbox noch den WebKit-Werbeblocker.
+Anmeldungen werden nicht übertragen. Der WebKit-Werbeblocker gilt nur für WebKit.
 
 **Was kann ich tun, wenn eine Anmeldung oder ein Captcha in WebKit hängen bleibt?**
 

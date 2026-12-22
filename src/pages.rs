@@ -1,5 +1,5 @@
 use crate::app::App;
-use crate::config::{self, BridgeKind, Config, CookiePolicy, Fingerprint, ProxyMode, UserAgent, EngineKind, Theme, VideoMode, SEARCH_ENGINES, WALLPAPER_PRESETS};
+use crate::config::{self, BridgeKind, Config, Design, CookiePolicy, Fingerprint, ProxyMode, UserAgent, EngineKind, Theme, VideoMode, SEARCH_ENGINES, WALLPAPER_PRESETS};
 use crate::memory;
 use crate::storage::{Entry, Shelf};
 
@@ -105,25 +105,36 @@ button:active, .button:active { transform: translateY(1px); filter: brightness(.
 .chips .chip:active { transform: translateY(1px); }
 .row, .preset, .proscons-box summary { transition: background .15s ease, border-color .15s ease, box-shadow .15s ease, color .15s ease; }
 .preset:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(0,0,0,.2); }
-body.anim main { animation: poezi-fade .45s ease both; }
-body.anim h1 { animation: poezi-rise .5s cubic-bezier(.2,.75,.3,1) both; }
-body.anim form.search { animation: poezi-rise .5s cubic-bezier(.2,.75,.3,1) both; animation-delay: .06s; }
-body.anim .tiles .tile { animation: poezi-pop .5s cubic-bezier(.2,.75,.3,1) both; }
+body.anim { --motion:220ms; }
+body.anim.fast { --motion:120ms; } body.anim.slow { --motion:400ms; }
+body.anim main { animation: poezi-fade var(--motion) ease both; }
+body.anim h1 { animation: poezi-rise var(--motion) cubic-bezier(.2,.75,.3,1) both; }
+body.anim form.search { animation: poezi-rise var(--motion) cubic-bezier(.2,.75,.3,1) both; animation-delay: .06s; }
+body.anim .tiles .tile { animation: poezi-pop var(--motion) cubic-bezier(.2,.75,.3,1) both; }
 body.anim .tiles .tile:nth-child(1){animation-delay:.08s}body.anim .tiles .tile:nth-child(2){animation-delay:.13s}
 body.anim .tiles .tile:nth-child(3){animation-delay:.18s}body.anim .tiles .tile:nth-child(4){animation-delay:.23s}
 body.anim .tiles .tile:nth-child(5){animation-delay:.28s}body.anim .tiles .tile:nth-child(6){animation-delay:.33s}
 body.anim .tiles .tile:nth-child(7){animation-delay:.38s}body.anim .tiles .tile:nth-child(8){animation-delay:.43s}
 body.anim .tiles .tile:nth-child(9){animation-delay:.48s}body.anim .tiles .tile:nth-child(10){animation-delay:.53s}
 body.anim .tiles .tile:nth-child(11){animation-delay:.58s}body.anim .tiles .tile:nth-child(12){animation-delay:.63s}
-body.anim .settings { animation: poezi-fade .4s ease both; }
-body.anim .chapter { animation: poezi-rise .45s cubic-bezier(.2,.75,.3,1) both; }
+body.anim .settings { animation: poezi-fade var(--motion) ease both; }
+body.anim .chapter { animation: poezi-rise var(--motion) cubic-bezier(.2,.75,.3,1) both; }
 body.anim .chapter:nth-child(2){animation-delay:.04s}body.anim .chapter:nth-child(3){animation-delay:.08s}
 body.anim .chapter:nth-child(4){animation-delay:.12s}body.anim .chapter:nth-child(5){animation-delay:.16s}
-body.anim .notice { animation: poezi-rise .4s ease both; }
+body.anim .notice { animation: poezi-rise var(--motion) ease both; }
+body.still *,body.still *::before,body.still *::after {animation:none !important;transition:none !important}
+body.still .tiles .tile:hover, body.still .preset:hover {transform:none !important}
+@media (prefers-reduced-motion: reduce){
+  body *,body *::before,body *::after {animation:none !important;transition:none !important}
+  body .tile:hover,body .tile:hover .avatar,body .tone:hover,body .design-grid label:hover {transform:none !important}
+}
 @keyframes poezi-fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes poezi-rise { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes poezi-pop { 0% { opacity: 0; transform: translateY(22px) scale(.92); } 60% { opacity: 1; } 100% { opacity: 1; transform: translateY(0) scale(1); } }
 "#;
+
+const DESIGN_STYLE: &str = include_str!("../assets/designs/settings.css");
+const START_STYLE: &str = include_str!("../assets/designs/start.css");
 
 pub const WALLPAPER_MAX_BYTES: u64 = 25 * 1024 * 1024;
 
@@ -164,6 +175,9 @@ pub fn layout(title: &str, class: &str, body: &str) -> String {
 
 const SETTINGS_JS: &str = r#"
 (function(){
+  if (location.search) {
+    try { history.replaceState(null, '', location.href.split('?')[0] + location.hash); } catch (_) {}
+  }
   var search=document.getElementById('settings-search');
   var empty=document.getElementById('settings-empty');
   var chapters=[].slice.call(document.querySelectorAll('.chapter'));
@@ -210,7 +224,7 @@ fn layout_scripted(title: &str, nonce: &str, body: &str) -> String {
         "<!doctype html><html lang=\"de\"><head><meta charset=\"utf-8\">\
          <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; img-src data: poezi:; form-action poezi: https: http:; base-uri 'none'\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <meta name=\"color-scheme\" content=\"light dark\"><title>{}</title><style>{STYLE}{WALLPAPER_STYLE}</style></head>\
+         <meta name=\"color-scheme\" content=\"light dark\"><title>{}</title><style>{STYLE}{WALLPAPER_STYLE}{DESIGN_STYLE}</style></head>\
          <body class=\"{}\"><main>{body}</main></body></html>",
         escape(title),
         body_anim_class()
@@ -298,21 +312,30 @@ fn search_form(config: &Config) -> String {
 }
 
 thread_local! {
-    static ANIMATE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    static ANIMATE: std::cell::Cell<u32> = const { std::cell::Cell::new(220) };
 }
 
 fn body_anim_class() -> &'static str {
-    if ANIMATE.with(|a| a.get()) { "anim" } else { "" }
+    match ANIMATE.with(|a| a.get()) {
+        0 => "still",
+        120 => "anim fast",
+        400 => "anim slow",
+        _ => "anim",
+    }
 }
 
 pub fn handle(uri: &str, app: &App) -> (String, Vec<u8>) {
-    ANIMATE.with(|a| a.set(app.config.borrow().animations));
+    ANIMATE.with(|a| a.set(app.config.borrow().motion_ms()));
     let rest = uri.trim_start_matches("poezi://");
     let page = rest.split(['?', '#', '/']).next().unwrap_or("");
     let params = query(uri);
     let authorized = param(&params, "token") == Some(app.token.as_str());
     let html = match page {
         "start" | "" => start_page(app),
+        "logo" => return ("image/svg+xml".into(), include_bytes!("../packaging/linux/io.github.poezi123.PoeziBrowse.svg").to_vec()),
+        "compact" => return ("image/svg+xml".into(), include_bytes!("../assets/designs/compact.svg").to_vec()),
+        "alpine" => return ("image/svg+xml".into(), include_bytes!("../assets/designs/alpine.svg").to_vec()),
+        "aurora" => return ("image/svg+xml".into(), include_bytes!("../assets/designs/aurora.svg").to_vec()),
         "wallpaper" => return wallpaper_image(),
         "tor" => tor_page(app),
         "history" => history_page(app, &params, authorized),
@@ -359,12 +382,24 @@ fn start_page(app: &App) -> String {
     let config = app.config.borrow();
     let tiles_html = if config.start_show_favorites { favorite_tiles(app, Shelf::Normal) } else { String::new() };
     let wall = wallpaper_css(&config);
+    let custom_css = config.palette().map(|p| p.start_css(wall.is_some())).unwrap_or_default();
+    if config.design != Design::Classic {
+        let design = config.design.id();
+        let body = if wall.is_some() { format!("pc {design} wall") } else { format!("pc {design}") };
+        let bg = wall.unwrap_or_else(|| "<div class=\"landscape\"></div>".to_string());
+        let search = search_form(&config).replace("</form>", "<kbd>Strg + L</kbd></form>");
+        return layout_with("Neuer Tab", "start", &body, &format!(
+            "<style>{START_STYLE}{custom_css}</style>{bg}\
+             <h1><span class=\"logo\"><img src=\"poezi://logo\" alt=\"\">Poezi<span>Browse</span></span></h1>\
+             {search}{tiles_html}<a class=\"corner\" href=\"poezi://settings#design\">Anpassen</a>"
+        ));
+    }
     layout_with(
         "Neuer Tab",
         "start",
         if wall.is_some() { "wall" } else { "" },
         &format!(
-            "{}<h1><span class=\"logo\">Poezi<span>Browse</span></span></h1>{}{tiles_html}\
+            "<style>{custom_css}</style>{}<h1><span class=\"logo\"><img src=\"poezi://logo\" width=\"40\" height=\"40\" style=\"object-fit:cover;vertical-align:middle;border-radius:10px\" alt=\"\"> Poezi<span>Browse</span></span></h1>{}{tiles_html}\
              <a class=\"corner\" href=\"poezi://settings#hintergrund\">Hintergrund ändern</a>",
             wall.unwrap_or_default(),
             search_form(&config)
@@ -373,8 +408,21 @@ fn start_page(app: &App) -> String {
 }
 
 fn favorite_tiles(app: &App, shelf: Shelf) -> String {
-    let tiles: Vec<Entry> = app.storage.bookmarks(shelf).into_iter().rev().take(24).collect();
-    let tiles_html = if tiles.is_empty() {
+    let tiles: Vec<Entry> = app.storage.bookmark_prefix(shelf, 24);
+    let tiles_html = if tiles.is_empty() && shelf == Shelf::Normal && app.config.borrow().design != Design::Classic {
+        // Local placeholders only. Rendering a new tab never contacts a shortcut destination.
+        let shortcuts = [
+            ("GitHub", "https://github.com/", "#2a3146", "GH"),
+            ("Proton Mail", "https://mail.proton.me/", "#7956e9", "M"),
+            ("Wikipedia", "https://de.wikipedia.org/", "#41475e", "W"),
+            ("YouTube", "https://www.youtube.com/", "#d72847", "▶︎"),
+            ("Rust", "https://www.rust-lang.org/", "#ad5325", "R"),
+            ("ArchWiki", "https://wiki.archlinux.org/", "#166d9d", "A"),
+        ].into_iter().map(|(name, url, color, icon)| format!(
+            "<a class=\"tile\" href=\"{url}\"><span class=\"avatar\" style=\"background:{color}\">{icon}</span><span class=\"name\">{name}</span></a>"
+        )).collect::<String>();
+        format!("<div class=\"tiles\" aria-label=\"Schnellzugriff\">{shortcuts}</div>")
+    } else if tiles.is_empty() {
         "<h2>Favoriten</h2><p class=\"muted\">Noch keine Favoriten. Klicke auf den ☆ in der Adressleiste oder drücke Strg+D.</p>".to_string()
     } else {
         let items: String = tiles
@@ -478,13 +526,13 @@ fn tor_page(app: &App) -> String {
     let refresh = if status.running && !status.ready() { "<meta http-equiv=\"refresh\" content=\"1\">" } else { "" };
     let body = if let Some(error) = &status.error {
         format!(
-            "<p class=\"badge-err\">{}</p><p>Prüfe die Tor-Einstellungen unter <a href=\"poezi://settings#tor\">Einstellungen</a> \
+            "<p class=\"badge-err\">{}</p><p>Prüfe die Tor-Einstellungen in einem normalen Tab \
              und öffne dann einen neuen Tor-Tab.</p>",
             escape(error)
         )
     } else if status.ready() {
         "<p class=\"badge-ok\">Verbunden mit dem Tor-Netzwerk.</p>\
-         <p>Alles in Tor-Tabs läuft über Tor. Nichts wird gespeichert, und beim Schließen des letzten Tor-Tabs wird alles vergessen.</p>\
+         <p>Tor-Tabs nutzen einen eigenen temporären Webspeicher. Der Passwortmanager bleibt aus. Deine Tor-Favoriten und gespeicherten Downloads bleiben erhalten.</p>\
          <form class=\"search\" action=\"https://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/\" method=\"get\"><input type=\"search\" name=\"q\" placeholder=\"Über Tor mit DuckDuckGo (.onion) suchen\" autofocus></form>\
          <h2>Prüfen</h2><p><a href=\"https://check.torproject.org/\">check.torproject.org</a> · \
          <a href=\"https://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/\">DuckDuckGo als .onion</a></p>\
@@ -504,6 +552,33 @@ fn tor_page(app: &App) -> String {
     };
     layout("Tor", "", &format!("<h1><span class=\"logo\">Tor-<span>Modus</span></span></h1>{body}"))
         .replacen("<head>", &format!("<head>{refresh}"), 1)
+}
+
+const COLOR_JS: &str = include_str!("../assets/designs/colors.js");
+
+fn color_options(c: &Config) -> String {
+    use crate::colors::{Palette, PRESETS};
+    let defaults = Design::ALL.into_iter().map(|d| {
+        format!(r#"data-{}="{}""#, d.id(), Palette::sample(d).values())
+    }).collect::<Vec<_>>().join(" ");
+    let p = c.palette().unwrap_or_else(|| Palette::sample(c.design));
+    let mode = if c.palette().is_some() { "custom" } else { "auto" };
+    let choices = PRESETS.into_iter().map(|(name, raw)| {
+        let p = Palette::parse(raw).unwrap();
+        format!(r#"<button type="button" class="tone" data-colors="{raw}" style="--a:{};--b:{};--s:{}"><i></i>{name}</button>"#, p.accent, p.bars, p.start)
+    }).collect::<String>();
+    let editors = [("accent", "Akzent", p.accent), ("bars", "Leisten", p.bars), ("start", "Startseite", p.start)]
+        .into_iter().map(|(id, title, value)| format!(r##"<div class="color-editor">
+            <label for="{id}-hex">{title}</label>
+            <div><input type="color" aria-label="{title} auswählen" value="{value}">
+            <input id="{id}-hex" name="{id}_color" type="text" value="{value}" maxlength="7"
+                   pattern="#[a-fA-F0-9]{{6}}" title="Farbwert im Format #RRGGBB" required spellcheck="false"></div></div>"##)).collect::<String>();
+    format!(r#"<div class="wide colors" {defaults}>
+        <input type="hidden" name="color_mode" value="{mode}">
+        <div class="swatches"><button type="button" class="tone" data-colors=""><i></i>Original</button>{choices}</div>
+        <div class="color-controls">{editors}</div>
+        <div class="color-preview" aria-hidden="true"><div><b></b><i></i></div><strong>Poezi<span>Browse</span></strong></div>
+        </div><div class="wide muted">Wähle eine Vorlage oder passe die drei Farben einzeln an. „Original“ stellt die Farben des gewählten Designs wieder her. Ein eigenes Hintergrundbild bleibt erhalten.</div>"#)
 }
 
 fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> String {
@@ -600,11 +675,23 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
         c.wallpaper_blur = number("wallpaper_blur", 0, 40, c.wallpaper_blur);
         c.show_favorites = flag("show_favorites");
         c.show_sidebar = flag("show_sidebar");
+        if let Some(choice) = text("color_mode") {
+            if choice == "auto" {
+                c.palette.clear();
+            } else if let (Some(a), Some(b), Some(start)) = (text("accent_color"), text("bars_color"), text("start_color")) {
+                if let Some(p) = crate::colors::Palette::parse(&format!("{a} {b} {start}")) {
+                    c.palette = p.values();
+                }
+            }
+        }
+        if let Some(design) = text("design").as_deref().and_then(Design::from_id) {
+            c.design = design;
+        }
         c.tor_javascript = flag("tor_javascript");
         c.pm_remember = match text("pm_remember").as_deref() {
             Some("session") => config::Remember::Session,
-            Some("never") => config::Remember::Never,
-            _ => config::Remember::Week,
+            Some("week") => config::Remember::Week,
+            _ => config::Remember::Never,
         };
         c.ignore_media_warning = flag("ignore_media_warning");
         c.address_suggestions = flag("address_suggestions");
@@ -673,8 +760,19 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
             .map(|l| l.trim().trim_start_matches("www.").to_ascii_lowercase())
             .filter(|l| !l.is_empty())
             .collect();
-        c.save();
+        let changed_design = {
+            let prev = app.config.borrow();
+            prev.design != c.design || prev.palette != c.palette || prev.motion_ms() != c.motion_ms()
+                || prev.start_show_favorites != c.start_show_favorites || prev.search_engine != c.search_engine
+                || prev.wallpaper_dim != c.wallpaper_dim || prev.wallpaper_blur != c.wallpaper_blur
+        };
+        let saved = c.try_save().is_ok();
+        let proxy_changed = {
+            let prev = app.config.borrow();
+            prev.proxy_mode != c.proxy_mode || prev.proxy_url != c.proxy_url || prev.proxy_ignore != c.proxy_ignore
+        };
         let bridges_changed = bridges_before != (c.bridge_kind(), c.tor_bridges.clone());
+        let remember_changed = c.pm_remember != app.config.borrow().pm_remember;
         *app.config.borrow_mut() = c;
         if bridges_changed && app.tor.is_running() {
             app.tor.stop();
@@ -682,15 +780,27 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
         }
         app.apply_appearance();
         app.layout_changed();
-        app.passwords.remember_changed();
-        app.apply_proxy();
+        if changed_design {
+            if let Some(app) = app.rc() {
+                gtk::glib::idle_add_local_once(move || app.reload_pages_starting_with("poezi://start"));
+            }
+        }
+        if remember_changed { app.passwords.remember_changed(); }
+        if proxy_changed {
+            app.apply_proxy();
+        }
         for engine in app.engines() {
             engine.refresh_filters();
         }
-        notice = "<div class=\"notice\">Gespeichert. Mit * markierte Einstellungen wirken nach einem Neustart von PoeziBrowse.</div>".into();
+        notice = if saved {
+            "<div class=\"notice\">Gespeichert. Mit * markierte Einstellungen wirken nach einem Neustart von PoeziBrowse.</div>".into()
+        } else {
+            "<div class=\"notice\">Nur für diese Sitzung übernommen. Die Konfigurationsdatei konnte nicht gespeichert werden.</div>".into()
+        };
     }
 
     let c = app.config.borrow();
+    ANIMATE.with(|a| a.set(c.motion_ms()));
     let checked = |b: bool| if b { " checked" } else { "" };
     let engines: String = SEARCH_ENGINES
         .iter()
@@ -705,7 +815,7 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
         row("Suchmaschine", "", format!("<select name=\"search_engine\">{engines}</select>")),
         row(
             "Engine für neue Tabs",
-            "Gilt ab der ersten Webseite im normalen Tab. Interne Seiten, private und Tor-Tabs bleiben in WebKit. Chromium hat separate Cookies und verwendet den WebKit-Blocker nicht.",
+            "Gilt ab der ersten Webseite im normalen Tab. Interne Seiten, private und Tor-Tabs bleiben in WebKit. Chromium verwendet separate Cookies. Wenn die Linux-Sandbox nicht verfügbar ist, wird WebKit verwendet. Für Anmeldungen empfehlen wir WebKit.",
             format!(
                 "<select name=\"engine\"><option value=\"webkit\"{}>WebKit</option><option value=\"chromium\"{}{chromium_disabled}>Chromium{}</option></select>",
                 if c.engine == EngineKind::Webkit { " selected" } else { "" },
@@ -750,7 +860,7 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
             escape(background)
         )
     };
-    let mut presets = preset_link("", "Keins", "var(--card)");
+    let mut presets = preset_link("", "Design", "var(--card)");
     for (id, name, css) in WALLPAPER_PRESETS {
         presets.push_str(&preset_link(id, name, css));
     }
@@ -1016,7 +1126,7 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
             {
                 let selected = |m: config::Remember| if c.pm_remember == m { " selected" } else { "" };
                 format!(
-                    "<select name=\"pm_remember\"><option value=\"week\"{}>7 Tage (verschlüsselt mit dem TPM-Chip)</option>\
+                    "<select name=\"pm_remember\"><option value=\"week\"{}>Bis zu 7 Tage (TPM 2.0 erforderlich)</option>\
                      <option value=\"session\"{}>Bis PoeziBrowse geschlossen wird</option>\
                      <option value=\"never\"{}>Nie – jedes Mal fragen</option></select>",
                     selected(config::Remember::Week),
@@ -1027,7 +1137,7 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
         ),
         row(
             "",
-            "Ausfüllen nur nach Klick auf den Schlüssel, Speichern nur nach „Ja“. Das Master-Passwort wird mit dem TPM-Chip verschlüsselt und nach 7 Tagen neu abgefragt.",
+            "Ausfüllen nur nach Klick auf den Schlüssel, Speichern nur nach „Ja“. Bei der 7-Tage-Option ist TPM 2.0 erforderlich. Ohne TPM-Speicherung wird bei jedem Zugriff neu gefragt.",
             format!(
                 "<a class=\"button\" href=\"poezi://settings?token={token}&amp;passwords=setup#passwoerter\">Einrichten / ändern</a> \
                  <a class=\"button\" href=\"poezi://settings?token={token}&amp;passwords=manager#passwoerter\">Öffnen</a> \
@@ -1035,6 +1145,19 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
             ),
         ),
     ];
+    let cards = Design::ALL.into_iter().map(|d| {
+        let id = d.id();
+        let label = d.label();
+        let checked = checked(c.design == d);
+        format!("<label><span class=\"sample {id}\" aria-hidden=\"true\"></span><input type=\"radio\" name=\"design\" value=\"{id}\"{checked}>{label}</label>")
+    }).collect::<String>();
+    let design = format!(r#"<div class="design-grid">{cards}</div>
+        <div class="wide bar-options">
+          <label><input type="checkbox" name="show_favorites"{}> Favoritenleiste</label>
+          <label><input type="checkbox" name="show_sidebar"{}> Seitenleiste links</label>
+          <span class="muted">Gilt für alle Designs</span>
+        </div>"#, checked(c.show_favorites), checked(c.show_sidebar));
+    let colors = color_options(&c);
     let appearance = [
         row(
             "Erscheinungsbild",
@@ -1047,24 +1170,22 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
             ),
         ),
         row(
-            "Muster in der Fensterleiste",
+            "Muster in der Fensterleiste (E)",
             "Die Höhenlinien hinter Adressleiste und Fensterknöpfen. Ohne sie bleibt der Farbverlauf.",
             format!("<input type=\"checkbox\" name=\"titlebar_pattern\"{}>", checked(c.titlebar_pattern)),
         ),
         row(
-            "Muster bewegen",
+            "Muster bewegen (E)",
             "Die Linien wandern langsam durch die Leiste. Kostet ein wenig Rechenzeit.",
             format!("<input type=\"checkbox\" name=\"titlebar_animation\"{}>", checked(c.titlebar_animation)),
         ),
         row(
-            "Bilder je Sekunde",
+            "Bilder je Sekunde (E)",
             "Wie oft die Leiste neu gezeichnet wird. Die Geschwindigkeit bleibt gleich – mehr heißt glatter und teurer.",
             format!("<input type=\"number\" min=\"1\" max=\"60\" name=\"titlebar_fps\" value=\"{}\">", c.titlebar_fps),
         ),
-        row("Favoritenleiste", "Deine Lesezeichen unter der Adressleiste", format!("<input type=\"checkbox\" name=\"show_favorites\"{}>", checked(c.show_favorites))),
         row("Favoriten auf der Startseite", "Die Kacheln mit deinen Lesezeichen auf neuen Tabs", format!("<input type=\"checkbox\" name=\"start_show_favorites\"{}>", checked(c.start_show_favorites))),
-        row("Seitenleiste links", "Lesezeichen, Verlauf, Downloads, Tor und mehr", format!("<input type=\"checkbox\" name=\"show_sidebar\"{}>", checked(c.show_sidebar))),
-        row("Animationen", "Sanfte Übergänge für Seitenleiste, Panels, Menüs und Popups. Aus wirkt schneller und spart Rechenzeit", format!("<input type=\"checkbox\" name=\"animations\"{}>", checked(c.animations))),
+        row("Animationen", "Übergänge bei Tabs, Leisten, Kacheln und Menüs. Im RAM-Sparmodus pausieren sie.", format!("<input type=\"checkbox\" name=\"animations\"{}>", checked(c.animations))),
         row("Tempo der Animationen", "", select("animation_speed", &[
             ("fast", "Schnell", c.animation_speed == config::AnimationSpeed::Fast),
             ("normal", "Normal", c.animation_speed == config::AnimationSpeed::Normal),
@@ -1072,6 +1193,8 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
         ])),
     ];
     let chapters = [
+        ("design", "Design", design),
+        ("farben", "Farben", colors),
         ("erscheinungsbild", "Erscheinungsbild", appearance.concat()),
         ("hintergrund", "Hintergrund", wallpaper_rows.concat()),
         ("privatsphaere", "Privatsphäre", privacy_rows.concat()),
@@ -1100,7 +1223,7 @@ fn settings_page(app: &App, params: &[(String, String)], authorized: bool) -> St
          <input type=\"hidden\" name=\"token\" value=\"{}\"><input type=\"hidden\" name=\"save\" value=\"1\">{sections}\
          <p id=\"settings-empty\" class=\"muted\" hidden>Keine passende Einstellung.</p>\
          <p class=\"save-bar\"><button type=\"submit\">Speichern</button></p></form>\
-         <script nonce=\"{nonce}\">{SETTINGS_JS}</script>",
+         <script nonce=\"{nonce}\">{SETTINGS_JS}{COLOR_JS}</script>",
         app.token
     );
     layout_scripted("Einstellungen", &nonce, &body)
@@ -1121,7 +1244,7 @@ fn about_page(app: &App) -> String {
         "Über PoeziBrowse",
         "",
         &format!(
-            "<h1><span class=\"logo\">Poezi<span>Browse</span></span> {}</h1>\
+            "<h1><span class=\"logo\"><img src=\"poezi://logo\" width=\"40\" height=\"40\" style=\"object-fit:cover;vertical-align:middle;border-radius:10px\" alt=\"\"> Poezi<span>Browse</span></span> {}</h1>\
              <p>Ein schlanker Browser für Linux, geschrieben in Rust. Ohne Telemetrie, ohne Konto, ohne Hintergrunddienste.</p>\
              <h2>Arbeitsspeicher</h2><table class=\"stats\">{processes}</table>\
              <h2>Status</h2><table class=\"stats\">\

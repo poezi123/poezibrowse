@@ -1,68 +1,77 @@
-
+# Build in packaging/arch in the source checkout. CEF_PATH may be set to a
+# matching, flattened cef-rs distribution. Otherwise cargo downloads it.
 pkgname=poezibrowse
-pkgver=0.9.2
+pkgver=0.10.1
 pkgrel=1
-pkgdesc='Schlanker Webbrowser für Linux, geschrieben in Rust'
+pkgdesc='Webbrowser mit fünf Designs, schlafenden Tabs, WebKitGTK und Chromium'
 arch=('x86_64')
 url='https://github.com/poezi123/poezibrowse'
-license=('GPL-3.0-or-later')
-depends=('webkit2gtk-4.1' 'gtk3' 'glib2' 'glib-networking' 'cairo' 'pango' 'gdk-pixbuf2' 'sqlite' 'hicolor-icon-theme'
-         'gst-plugins-base' 'gst-plugins-good' 'gst-libav' 'gst-plugin-dav1d' 'vte3'
-         'cef' 'nss' 'nspr' 'libcups' 'alsa-lib' 'at-spi2-core' 'libxkbcommon' 'libxcomposite' 'libxrandr' 'libxdamage' 'libxfixes')
+license=('GPL-3.0-or-later' 'BSD-3-Clause')
+depends=('glibc>=2.39' 'webkit2gtk-4.1>=2.40' 'gtk3' 'vte3' 'dbus' 'glib2' 'glib-networking'
+         'sqlite' 'libsoup3' 'gdk-pixbuf2' 'pango' 'cairo' 'nss' 'nspr' 'libcups'
+         'alsa-lib' 'at-spi2-core' 'libxkbcommon' 'libx11' 'libxcomposite' 'libxrandr'
+         'libxdamage' 'libxfixes' 'libxext' 'libxcb' 'mesa' 'libdrm' 'expat' 'systemd-libs'
+         'gst-plugins-base' 'gst-plugins-good' 'gst-libav' 'hicolor-icon-theme' 'librsvg'
+         'bubblewrap' 'xdg-dbus-proxy' 'util-linux' 'coreutils')
 makedepends=('cargo' 'pkgconf' 'ninja' 'cmake')
-optdepends=('xdg-dbus-proxy: Sandbox für Webseiten-Prozesse'
-            'tor: Tor-Modus'
-            'keepassxc: Logins in einer KeePassXC-Datenbank speichern'
-            )
-options=('!lto' '!debug')
+optdepends=('tor: Tor-Tabs'
+            'systemd: TPM-gestützte Speicherung des Master-Passworts'
+            'libsecret: Schlüsselbund für Cookies und Passwortindex'
+            'keepassxc: Anmeldungen in einer KeePassXC-Datenbank speichern'
+            'gst-plugin-dav1d: AV1-Videos')
+options=('!strip' '!debug' '!lto')
 _tebver=15.0.24
 source=("https://dist.torproject.org/torbrowser/${_tebver}/tor-expert-bundle-linux-x86_64-${_tebver}.tar.gz")
 sha256sums=('8e012ec6815d7899cb64011582e2dade88e74119c6661068a2a3252de0ccd7f2')
+_appid=io.github.poezi123.PoeziBrowse
 
-_appid='io.github.poezi123.PoeziBrowse'
-
-_projectdir() {
-  realpath "${startdir}/../.."
-}
-
-prepare() {
-  rm -rf "${srcdir}/${pkgname}"
-  mkdir -p "${srcdir}/${pkgname}"
-  tar -C "$(_projectdir)" \
-    --exclude='./target' \
-    --exclude='./.git' \
-    --exclude='./packaging/arch/src' \
-    --exclude='./packaging/arch/pkg' \
-    --exclude='./packaging/arch/*.pkg.tar.*' \
-    -cf - . | tar -C "${srcdir}/${pkgname}" -xf -
-  cd "${srcdir}/${pkgname}"
-  export RUSTUP_TOOLCHAIN=stable
-  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+_cef_dir() {
+  if [[ -n ${CEF_PATH:-} ]]; then
+    realpath "$CEF_PATH"
+  else
+    find "$startdir/../../target/release/build" -name cef_linux_x86_64 -type d -print -quit
+  fi
 }
 
 build() {
-  cd "${srcdir}/${pkgname}"
-  export RUSTUP_TOOLCHAIN=stable
-  export CARGO_TARGET_DIR=target
-  cargo build --release --features cef
+  cd "$startdir/../.."
+  CARGO_TARGET_DIR=target cargo build --locked --release --features cef
 }
 
 check() {
-  cd "${srcdir}/${pkgname}"
-  export RUSTUP_TOOLCHAIN=stable
-  cargo test --release --features cef
+  cd "$startdir/../.."
+  local lib
+  lib=$(_cef_dir)
+  [[ -f "$lib/libcef.so" ]]
+  LD_LIBRARY_PATH="$lib:${LD_LIBRARY_PATH:-}" CARGO_TARGET_DIR=target cargo test --locked --release --features cef
 }
 
 package() {
-  cd "${srcdir}/${pkgname}"
-  install -Dm755 target/release/poezibrowse -t "${pkgdir}/usr/bin"
-  install -Dm644 "packaging/linux/${_appid}.desktop" -t "${pkgdir}/usr/share/applications"
-  for size in 16 24 32 48 64 128 256 512; do
-    install -Dm644 "packaging/linux/icons/${size}.png" \
-      "${pkgdir}/usr/share/icons/hicolor/${size}x${size}/apps/${_appid}.png"
+  cd "$startdir/../.."
+  local cef libs="$pkgdir/usr/lib/$pkgname" lic="$pkgdir/usr/share/licenses/$pkgname"
+  local doc="$pkgdir/usr/share/doc/$pkgname"
+  cef=$(_cef_dir)
+  [[ -f "$cef/libcef.so" ]] || return 1
+  install -Dm755 "target/release/$pkgname" -t "$pkgdir/usr/bin"
+  install -Dm644 "packaging/linux/$_appid.desktop" -t "$pkgdir/usr/share/applications"
+  install -Dm644 "packaging/linux/$_appid.svg" -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+  install -Dm755 "$srcdir/tor/pluggable_transports/lyrebird" -t "$libs"
+  install -Dm644 "$srcdir/docs/lyrebird.txt" "$lic/LICENSE.lyrebird"
+  install -Dm644 LICENSE "$cef/CREDITS.html" -t "$lic"
+  install -Dm644 "$cef/LICENSE.txt" "$lic/CEF-LICENSE.txt"
+  install -Dm644 "$cef"/{icudtl.dat,v8_context_snapshot.bin,vk_swiftshader_icd.json,*.pak,libvulkan.so.1} -t "$libs"
+  install -Dm644 "$cef"/locales/*.pak -t "$libs/locales"
+  for so in libcef.so libvk_swiftshader.so libEGL.so libGLESv2.so; do
+    if [[ -f "$cef/$so" ]]; then
+      strip --strip-unneeded -o "$libs/$so" "$cef/$so"
+      chmod 644 "$libs/$so"
+    fi
   done
-  install -Dm644 packaging/linux/icon.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/${_appid}.svg"
-  install -Dm644 LICENSE -t "${pkgdir}/usr/share/licenses/${pkgname}"
-  install -Dm755 "${srcdir}/tor/pluggable_transports/lyrebird" "${pkgdir}/usr/lib/poezibrowse/lyrebird"
-  install -Dm644 "${srcdir}/docs/lyrebird.txt" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.lyrebird"
+  install -Dm644 README.de.md -t "$doc"
+  # Include the matching application source. makepkg verifies and extracts
+  # the separate Tor Project bundle using the pinned hash above.
+  tar --exclude='*/__pycache__' --exclude='packaging/arch/src' --exclude='packaging/arch/pkg' \
+      --exclude='*.pkg.tar.*' --exclude='tor-expert-bundle-*.tar.gz' --exclude='*.log' \
+      -czf "$doc/Quellcode.tar.gz" Cargo.toml Cargo.lock build.rs LICENSE README*.md CHANGELOG.md \
+      src tests assets docs packaging
 }

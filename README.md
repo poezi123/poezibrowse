@@ -1,3 +1,19 @@
+<p align="center"><img src="packaging/linux/io.github.poezi123.PoeziBrowse.svg" width="64" alt="PoeziBrowse"></p>
+
+## PoeziBrowse 0.10.1 for Garuda and Arch Linux
+
+Install the local x86_64 build with `sudo pacman -U ./poezibrowse-0.10.1-1-x86_64.pkg.tar.zst`. Run `poezibrowse`. It reuses the regular PoeziBrowse XDG profile. The test build keeps its separate profile. To build this checkout, run `makepkg -si` in `packaging/arch`.
+
+Select a preview in **Einstellungen → Design** and click **Speichern**. All five layouts share the favorites and sidebar controls. B · Glas remains the default. Choose a palette under **Farben** or set the accent, toolbar and start page colors separately. A custom wallpaper takes precedence.
+
+WebKit is the default. The optional Chromium engine uses a separate profile and requests the Linux sandbox. A failed prerequisite check selects WebKit. The key button can reopen the page in a new WebKit tab. The password manager requires verified HTTPS. New profiles prompt each time. The seven-day option requires TPM 2.0 and user-scoped systemd credentials. Re-enter your master password after upgrading. The KDBX stays in place. Install keepassxc to save entries.
+
+Tor tabs use ephemeral WebKit storage, separate bookmarks and no password manager. They require a ready Tor process and reject local destinations. For local checks see `tests/navigation_smoke.py`, `tests/tor_offline.py` and `tests/interaction_bench.py`.
+
+---
+
+## Previous release documentation for PoeziBrowse 0.9.2
+
 <p align="center">
   <img src="docs/icon.png" width="128" alt="PoeziBrowse logo">
 </p>
@@ -204,7 +220,7 @@ Dual-engine builds show the active engine beside the reload button. The built-in
 WebKit. Your choice under **Einstellungen → Engine für neue Tabs** applies to the first website
 in a normal tab. Private and Tor tabs stay on WebKit. **Menü → In anderer Engine öffnen** keeps
 the original tab open. The engines have separate cookies and sign-ins. The optional Chromium
-build currently runs without the CEF sandbox or WebKit's ad blocker.
+build uses its own profile and does not use WebKit's ad blocker.
 
 **What if a sign-in or CAPTCHA stalls in WebKit?**
 

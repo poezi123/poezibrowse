@@ -55,6 +55,9 @@ pub fn button(icon: &Icon, tooltip: &str, scale: i32) -> gtk::Button {
     b.set_tooltip_text(Some(tooltip));
     b.set_relief(gtk::ReliefStyle::None);
     b.style_context().add_class("side-button");
+    if matches!(icon, Icon::Svg(_)) {
+        b.style_context().add_class("illustrated-icon");
+    }
     b
 }
 
@@ -64,14 +67,42 @@ pub fn toggle(icon: &Icon, tooltip: &str, scale: i32) -> gtk::ToggleButton {
     b.set_tooltip_text(Some(tooltip));
     b.set_relief(gtk::ReliefStyle::None);
     b.style_context().add_class("side-button");
+    if matches!(icon, Icon::Svg(_)) {
+        b.style_context().add_class("illustrated-icon");
+    }
     b
 }
 
+type Rows = std::rc::Rc<std::cell::RefCell<Option<Box<dyn Iterator<Item = gtk::ListBoxRow>>>>>;
+
 pub struct Panel {
+    pending: Rows,
     pub root: gtk::Box,
     pub search: Option<gtk::SearchEntry>,
     pub list: gtk::ListBox,
     pub footer: gtk::Box,
+}
+
+impl Panel {
+    // The iterator holds plain data and weak window references. GTK widgets are
+    // created only as the user approaches the bottom of the visible list.
+    pub fn replace_rows(&self, rows: impl Iterator<Item = gtk::ListBoxRow> + 'static) {
+        self.pending.borrow_mut().take();
+        for child in self.list.children() {
+            self.list.remove(&child);
+        }
+        self.pending.replace(Some(Box::new(rows)));
+        append_rows(&self.list, &self.pending);
+    }
+}
+
+fn append_rows(list: &gtk::ListBox, pending: &Rows) {
+    let Some(mut rows) = pending.take() else { return };
+    for _ in 0..24 {
+        let Some(row) = rows.next() else { return };
+        list.add(&row);
+    }
+    pending.replace(Some(rows));
 }
 
 pub fn panel(title: &str, searchable: bool, empty: &str) -> Panel {
@@ -105,7 +136,20 @@ pub fn panel(title: &str, searchable: bool, empty: &str) -> Panel {
     root.pack_start(&footer, false, false, 0);
     root.set_size_request(300, -1);
     root.set_hexpand(false);
-    Panel { root, search, list, footer }
+    let pending = Rows::default();
+    let adjustment = scroller.vadjustment();
+    let weak_list = list.downgrade();
+    let more = pending.clone();
+    let load_more = move |a: &gtk::Adjustment| {
+        if a.page_size() > 0.0 && a.value() + a.page_size() + 240.0 >= a.upper() {
+            if let Some(list) = weak_list.upgrade() {
+                append_rows(&list, &more);
+            }
+        }
+    };
+    adjustment.connect_value_changed(load_more.clone());
+    adjustment.connect_changed(load_more);
+    Panel { root, search, list, footer, pending }
 }
 
 pub struct EntryRow {

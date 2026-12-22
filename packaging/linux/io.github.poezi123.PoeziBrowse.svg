@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>PoeziBrowse</title>
+  <defs>
+    <linearGradient id="rim" x1="0%" y1="13%" x2="100%" y2="68%">
+      <stop stop-color="#02f5eb"/><stop offset=".48" stop-color="#008dff"/><stop offset="1" stop-color="#9959fa"/>
+    </linearGradient>
+    <linearGradient id="globe" gradientUnits="userSpaceOnUse" x1="115" y1="208" x2="378" y2="295">
+      <stop stop-color="#00f8e9"/><stop offset=".23" stop-color="#00c9ff"/>
+      <stop offset=".56" stop-color="#1b8aff"/><stop offset="1" stop-color="#a559fc"/>
+    </linearGradient>
+    <radialGradient id="tile" cx=".49" cy=".4" r=".74">
+      <stop stop-color="#0a112d"/><stop offset="1" stop-color="#020615"/>
+    </radialGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="98" stroke="url(#rim)" stroke-width="7" fill="url(#tile)"/>
+  <g stroke="url(#globe)" stroke-width="20" fill="none">
+    <circle cx="248" cy="250" r="130"/>
+    <ellipse cx="248" cy="250" rx="43" ry="125"/>
+  </g>
+  <path fill="#fff" d="M110 290C85 385 296 398 377 268L355 261 403 233 406 286 392 276C309 418 56 407 110 290Z"/>
+</svg>

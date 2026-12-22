@@ -1,7 +1,7 @@
 pub mod secret;
 mod vault;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -52,6 +52,9 @@ struct Index {
 pub struct PasswordManager {
     app: Weak<App>,
     cache: secret::Cache,
+    locked: Cell<bool>,
+    generation: Cell<u64>,
+    managers: RefCell<Vec<glib::WeakRef<gtk::Window>>>,
     index: RefCell<Index>,
     pages: RefCell<Vec<(glib::WeakRef<WebView>, PageInfo)>>,
     recent_submit: RefCell<Option<(String, String, Instant)>>,
@@ -107,15 +110,15 @@ fn read_index() -> Option<(HashSet<[u8; 32]>, (u64, u64))> {
     Some((hashes, state))
 }
 
-fn get_or_create_index_key() -> Zeroizing<String> {
+fn get_or_create_index_key() -> Result<Zeroizing<String>, String> {
     if let Some(key) = secret::load(Kind::IndexKey) {
-        return key;
+        return Ok(key);
     }
-    let mut bytes = [0u8; 32];
-    let _ = getrandom::fill(&mut bytes);
-    let key = Zeroizing::new(hex(&bytes));
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    getrandom::fill(bytes.as_mut()).map_err(|_| "Keine Zufallsdaten für den Passwortindex")?;
+    let key = Zeroizing::new(hex(&*bytes));
     secret::store(Kind::IndexKey, &key);
-    key
+    Ok(key)
 }
 
 impl PasswordManager {
@@ -123,6 +126,9 @@ impl PasswordManager {
         Rc::new_cyclic(|me| PasswordManager {
             app,
             cache: secret::Cache::new(),
+            locked: Cell::new(false),
+            generation: Cell::new(0),
+            managers: RefCell::default(),
             index: RefCell::new(Index::default()),
             pages: RefCell::new(Vec::new()),
             recent_submit: RefCell::new(None),
@@ -211,14 +217,13 @@ impl PasswordManager {
     }
 
     fn secure_host(view: &WebView) -> Option<String> {
-        let uri = view.uri()?.to_string();
-        if !uri.starts_with("https://") {
-            return None;
-        }
-        config::host_of(&uri)
+        let (_, flags) = view.tls_info()?;
+        if !flags.is_empty() { return None; }
+        vault::https_authority(&view.uri()?)
     }
 
     fn on_message(self: &Rc<Self>, view: &WebView, text: &str) {
+        if self.locked.get() || !self.enabled() { return; }
         let Ok(message) = serde_json::from_str::<serde_json::Value>(text) else { return };
         let Some(host) = Self::secure_host(view) else { return };
         match message.get("type").and_then(|t| t.as_str()) {
@@ -226,14 +231,19 @@ impl PasswordManager {
                 let login = message.get("login").and_then(|v| v.as_bool()).unwrap_or(false);
                 let signup = message.get("signup").and_then(|v| v.as_bool()).unwrap_or(false);
                 if let Some(pending) = self.take_pending(view) {
-                    if !login && pending.at.elapsed() < Duration::from_secs(120) {
+                    if pending.host == host && !login && pending.at.elapsed() < Duration::from_secs(120) {
                         self.on_submit(view, pending.host, pending.username, pending.password);
                     }
+                }
+                if !login {
+                    self.set_page(view, PageInfo { host, login, signup, known: false });
+                    return;
                 }
                 let me = self.clone();
                 let view = view.clone();
                 self.ensure_index(move || {
-                    let known = login && me.host_known(&host);
+                    if Self::secure_host(&view).as_deref() != Some(&host) { return; }
+                    let known = me.host_known(&host);
                     me.set_page(&view, PageInfo { host, login, signup, known });
                 });
             }
@@ -255,6 +265,12 @@ impl PasswordManager {
                 let mut pending = self.pending.borrow_mut();
                 pending.retain(|(w, _)| w.upgrade().is_some_and(|v| &v != view));
                 pending.push((view.downgrade(), Pending { host, username, password, at: Instant::now() }));
+                let me = self.me.clone();
+                glib::timeout_add_local_once(Duration::from_secs(120), move || {
+                    if let Some(me) = me.upgrade() {
+                        me.pending.borrow_mut().retain(|(w, p)| w.upgrade().is_some() && p.at.elapsed() < Duration::from_secs(120));
+                    }
+                });
             }
             _ => {}
         }
@@ -286,15 +302,16 @@ impl PasswordManager {
         let me = self.clone();
         let location = self.location();
         let cached_master = self.cached_master();
-        let may_load = self.remember() == Remember::Week;
+        let generation = self.generation.get();
+        let may_load = self.may_load();
         glib::MainContext::default().spawn_local(async move {
             let result = gio::spawn_blocking(move || {
-                let key = get_or_create_index_key();
+                let key = get_or_create_index_key().ok()?;
                 let current = location.as_ref().and_then(|l| vault::file_state(&l.path));
                 let stored = read_index();
                 if let Some((hashes, state)) = stored.as_ref() {
                     if Some(*state) == current {
-                        return (key, hashes.clone(), current, None);
+                        return Some((key, hashes.clone(), current));
                     }
                 }
                 let master = cached_master.or_else(|| if may_load { secret::load(Kind::Master) } else { None });
@@ -302,19 +319,17 @@ impl PasswordManager {
                     if let Ok(logins) = vault::open(location, master) {
                         let hashes = index_hashes(key.as_bytes(), &logins);
                         write_index(&hashes, current);
-                        return (key, hashes, current, Some(master.clone()));
+                        return Some((key, hashes, current));
                     }
                 }
                 let hashes = stored.map(|(h, _)| h).unwrap_or_default();
                 let state = if hashes.is_empty() { None } else { current };
-                (key, hashes, state, None)
+                Some((key, hashes, state))
             })
             .await;
-            if let Ok((key, hashes, state, master)) = result {
+            if me.generation.get() != generation { return; }
+            if let Ok(Some((key, hashes, state))) = result {
                 me.cache.put(Kind::IndexKey, &key);
-                if let Some(master) = master {
-                    me.keep_master(&master);
-                }
                 *me.index.borrow_mut() = Index { hashes, state, loaded: true };
             }
             then();
@@ -325,26 +340,36 @@ impl PasswordManager {
         self.app().map(|a| a.config.borrow().pm_remember).unwrap_or_default()
     }
 
-    fn cached_master(&self) -> Option<Zeroizing<String>> {
-        if self.remember() == Remember::Never { None } else { self.cache.get(Kind::Master) }
+    fn may_load(&self) -> bool {
+        !self.locked.get() && self.remember() == Remember::Week
     }
 
-    fn keep_master(&self, master: &str) {
-        if self.remember() != Remember::Never {
-            self.cache.put(Kind::Master, master);
-        }
+    fn cached_master(&self) -> Option<Zeroizing<String>> {
+        // Never extend a TPM credential's lifetime with a new in-memory lifetime.
+        if !self.locked.get() && self.remember() == Remember::Session { self.cache.get(Kind::Master) } else { None }
+    }
+
+    fn invalidate(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.cache.clear(Kind::Master);
+        self.cache.clear(Kind::IndexKey);
+        self.pending.borrow_mut().clear();
+        self.recent_submit.take();
+        self.pages.borrow_mut().clear();
+        self.index.take();
+        for window in self.managers.take().into_iter().filter_map(|w| w.upgrade()) { window.close(); }
+    }
+
+    fn forget_master(&self) {
+        secret::remove_master_files();
+        glib::MainContext::default().spawn_local(async {
+            let _ = gio::spawn_blocking(secret::clear_legacy_keyring).await;
+        });
     }
 
     pub fn remember_changed(&self) {
-        let remember = self.remember();
-        if remember == Remember::Never {
-            self.cache.clear(Kind::Master);
-        }
-        if remember != Remember::Week {
-            glib::MainContext::default().spawn_local(async {
-                let _ = gio::spawn_blocking(|| secret::forget(Kind::Master)).await;
-            });
-        }
+        self.invalidate();
+        if self.remember() != Remember::Week { self.forget_master(); }
     }
 
     fn with_master(self: &Rc<Self>, parent: &gtk::Window, then: impl FnOnce(Zeroizing<String>) + 'static) {
@@ -352,19 +377,18 @@ impl PasswordManager {
             then(master);
             return;
         }
-        if self.remember() != Remember::Week {
+        if !self.may_load() {
             self.unlock_dialog(parent, Box::new(then));
             return;
         }
         let me = self.clone();
         let parent = parent.clone();
+        let generation = self.generation.get();
         glib::MainContext::default().spawn_local(async move {
             let loaded = gio::spawn_blocking(|| secret::load(Kind::Master)).await.ok().flatten();
+            if me.generation.get() != generation || !me.may_load() { return; }
             match loaded {
-                Some(master) => {
-                    me.keep_master(&master);
-                    then(master);
-                }
+                Some(master) => then(master),
                 None => me.unlock_dialog(&parent, Box::new(then)),
             }
         });
@@ -375,13 +399,14 @@ impl PasswordManager {
         let me = self.clone();
         let parent2 = parent.clone();
         self.with_master(parent, move |master| {
+            let generation = me.generation.get();
             let key = me.cache.get(Kind::IndexKey);
             glib::MainContext::default().spawn_local(async move {
                 let master2 = master.clone();
                 let location2 = location.clone();
                 let result = gio::spawn_blocking(move || {
                     let logins = vault::open(&location2, &master2)?;
-                    let key = key.unwrap_or_else(get_or_create_index_key);
+                    let key = match key { Some(k) => k, None => get_or_create_index_key()? };
                     let hashes = index_hashes(key.as_bytes(), &logins);
                     let state = vault::file_state(&location2.path);
                     write_index(&hashes, state);
@@ -389,6 +414,7 @@ impl PasswordManager {
                 })
                 .await
                 .unwrap_or_else(|_| Err("Fehler".into()));
+                if generation != me.generation.get() { return; }
                 match result {
                     Ok((logins, hashes, state, key)) => {
                         me.cache.put(Kind::IndexKey, &key);
@@ -396,8 +422,7 @@ impl PasswordManager {
                         then(logins, master);
                     }
                     Err(e) => {
-                        me.cache.clear(Kind::Master);
-                        let _ = gio::spawn_blocking(|| secret::forget(Kind::Master)).await;
+                        me.lock();
                         error_dialog(&parent2, "Datenbank konnte nicht geöffnet werden", &e);
                     }
                 }
@@ -406,10 +431,10 @@ impl PasswordManager {
     }
 
     pub fn lock(&self) {
-        self.cache.clear(Kind::Master);
-        glib::MainContext::default().spawn_local(async {
-            let _ = gio::spawn_blocking(|| secret::forget(Kind::Master)).await;
-        });
+        self.locked.set(true);
+        self.invalidate();
+        self.forget_master();
+        if let Some(app) = self.app() { app.password_state_changed(); }
     }
 
     pub fn status_text(&self) -> String {
@@ -422,6 +447,7 @@ impl PasswordManager {
     }
 
     pub fn button_clicked(self: &Rc<Self>, parent: &gtk::Window, button: &gtk::Button, view: Option<WebView>, mode: Mode) {
+        if mode == Mode::Tor { return; }
         if !self.enabled() {
             self.setup_dialog(parent);
             return;
@@ -446,10 +472,8 @@ impl PasswordManager {
         bx.pack_start(&title, false, false, 0);
         let list = gtk::Box::new(Orientation::Vertical, 4);
         bx.pack_start(&list, false, false, 0);
-        if mode == Mode::Tor {
-            list.pack_start(&dim_label("Im Tor-Tab ist der Passwortmanager aus, damit dich Logins nicht verraten."), false, false, 0);
-        } else if host.is_none() {
-            list.pack_start(&dim_label("Ausfüllen geht nur auf HTTPS-Seiten."), false, false, 0);
+        if host.is_none() {
+            list.pack_start(&dim_label("Für dieses Dokument liegt keine bestätigte HTTPS-Verbindung vor."), false, false, 0);
         } else {
             let spinner = gtk::Spinner::new();
             spinner.start();
@@ -495,21 +519,28 @@ impl PasswordManager {
         });
         let me = self.clone();
         let p = popover.clone();
+        let generation = me.generation.get();
+        let parent_copy = parent.clone();
+        let needs_unlock = self.cached_master().is_none();
+        let initial_uri = view.uri();
         self.with_logins(parent, move |logins, _| {
+            if !view.is_mapped() || view.uri() != initial_uri || generation != me.generation.get() { p.popdown(); return; }
             for child in list.children() {
                 list.remove(&child);
             }
-            let matching: Vec<&Login> = logins.iter().filter(|l| vault::host_matches(&l.url, &host)).collect();
+            let matching: Vec<&Login> = logins.iter().filter(|l|
+                vault::host_matches(&l.url, &host) || vault::related_host(&l.url, &host).is_some()).collect();
             if matching.is_empty() {
                 list.pack_start(&dim_label(&format!("Keine gespeicherten Logins für {host}.")), false, false, 0);
             }
             for login in matching {
+                let source = vault::related_host(&login.url, &host);
                 let entry = gtk::Button::new();
                 entry.style_context().add_class("login-entry");
                 let text = gtk::Box::new(Orientation::Vertical, 1);
                 let name = gtk::Label::new(Some(if login.username.is_empty() { &login.title } else { &login.username }));
                 name.set_xalign(0.0);
-                let detail = gtk::Label::new(Some(&format!("{} · ••••••••", login.title)));
+                let detail = gtk::Label::new(Some(&format!("{} · ••••••••", source.as_deref().unwrap_or(&login.title))));
                 detail.set_xalign(0.0);
                 detail.style_context().add_class("dim-label");
                 text.pack_start(&name, false, false, 0);
@@ -522,22 +553,50 @@ impl PasswordManager {
                 let host = host.clone();
                 let username = login.username.clone();
                 let password = login.password.clone();
+                let parent = parent_copy.clone();
+                let initial_uri = initial_uri.clone();
                 entry.connect_clicked(move |_| {
                     p.popdown();
-                    me.fill(&view, &host, &username, &password);
+                    if generation != me.generation.get() || view.uri() != initial_uri { return; }
+                    if let Some(source) = source.as_ref() {
+                        let dialog = gtk::MessageDialog::new(Some(&parent), gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+                            gtk::MessageType::Question, gtk::ButtonsType::None, "Einmal trotzdem ausfüllen?");
+                        dialog.set_secondary_text(Some(&format!("Gespeichert für https://{source}\nAktuelle Seite https://{host}\nNur bestätigen, wenn du dieser Adresse vertraust.")));
+                        dialog.add_button("Abbrechen", gtk::ResponseType::Cancel);
+                        dialog.add_button("Einmal ausfüllen", gtk::ResponseType::Accept);
+                        dialog.set_default_response(gtk::ResponseType::Cancel);
+                        let (me, view, host, user, pass, uri) = (me.clone(), view.clone(), host.clone(), username.clone(), password.clone(), initial_uri.clone());
+                        dialog.connect_response(move |d, response| {
+                            d.close();
+                            if response == gtk::ResponseType::Accept && generation == me.generation.get() && view.uri() == uri {
+                                me.fill(&view, &host, &user, &pass);
+                            }
+                        });
+                        dialog.show_all();
+                    } else {
+                        me.fill(&view, &host, &username, &password);
+                    }
                 });
                 list.pack_start(&entry, false, false, 0);
             }
             list.show_all();
+            if needs_unlock && !p.is_visible() { p.popup(); }
+            let weak_list = list.downgrade();
+            p.connect_closed(move |_| {
+                if let Some(list) = weak_list.upgrade() {
+                    for child in list.children() { list.remove(&child); }
+                }
+            });
         });
     }
 
     fn fill(&self, view: &WebView, host: &str, username: &str, password: &str) {
-        if Self::secure_host(view).as_deref() != Some(host) {
+        if self.locked.get() || !self.enabled() || !view.is_mapped() || Self::secure_host(view).as_deref() != Some(host) {
             return;
         }
         let script = Zeroizing::new(format!(
-            "window.__poeziFill({}, {})",
+            "window.isSecureContext && location.origin === {} && window.__poeziFill({}, {})",
+            serde_json::to_string(&format!("https://{host}")).unwrap_or_default(),
             serde_json::to_string(username).unwrap_or_default(),
             serde_json::to_string(password).unwrap_or_default()
         ));
@@ -547,12 +606,17 @@ impl PasswordManager {
     fn generate_for(self: &Rc<Self>, view: &WebView, host: &str) {
         let view = view.clone();
         let host = host.to_string();
+        let me = self.clone();
+        let generation = me.generation.get();
+        let uri = view.uri();
         glib::MainContext::default().spawn_local(async move {
             let Ok(password) = gio::spawn_blocking(vault::generate_password).await else { return };
-            if PasswordManager::secure_host(&view).as_deref() != Some(host.as_str()) {
+            if password.len() < 20 || generation != me.generation.get() || !view.is_mapped() || view.uri() != uri
+                || PasswordManager::secure_host(&view).as_deref() != Some(host.as_str()) {
                 return;
             }
-            let script = Zeroizing::new(format!("window.__poeziFillNew({})", serde_json::to_string(&*password).unwrap_or_default()));
+            let script = Zeroizing::new(format!("window.isSecureContext && location.origin === {} && window.__poeziFillNew({})",
+                serde_json::to_string(&format!("https://{host}")).unwrap_or_default(), serde_json::to_string(&*password).unwrap_or_default()));
             view.evaluate_javascript(&script, Some(WORLD), None, None::<&gio::Cancellable>, |_| {});
         });
     }
@@ -560,6 +624,7 @@ impl PasswordManager {
     fn on_submit(self: &Rc<Self>, view: &WebView, host: String, username: String, password: Zeroizing<String>) {
         let Some(app) = self.app() else { return };
         let Some(window) = app.window_for_view(view) else { return };
+        if !view.is_mapped() || window.current_mode() == Mode::Tor { return; }
         let label = self.label();
         if !self.host_known(&host) {
             let question = format!("Login für {host} in {label} speichern?");
@@ -569,7 +634,8 @@ impl PasswordManager {
         let me = self.clone();
         let parent = window.window.clone().upcast::<gtk::Window>();
         let cached = self.cached_master();
-        let may_load = self.remember() == Remember::Week;
+        let generation = self.generation.get();
+        let may_load = self.may_load();
         let Some(location) = self.location() else { return };
         glib::MainContext::default().spawn_local(async move {
             let loaded = match cached {
@@ -577,13 +643,14 @@ impl PasswordManager {
                 None if may_load => gio::spawn_blocking(|| secret::load(Kind::Master)).await.ok().flatten(),
                 None => None,
             };
+            if generation != me.generation.get() || window.current_mode() == Mode::Tor { return; }
             let Some(master) = loaded else {
                 me.ask_check(&window, host, username, password);
                 return;
             };
-            me.keep_master(&master);
             let check = master.clone();
             let logins = gio::spawn_blocking(move || vault::open(&location, &check)).await.ok().and_then(Result::ok);
+            if generation != me.generation.get() || window.current_mode() == Mode::Tor { return; }
             let Some(logins) = logins else { return };
             let _ = &parent;
             let matching: Vec<&Login> = logins.iter().filter(|l| vault::host_matches(&l.url, &host)).collect();
@@ -604,8 +671,9 @@ impl PasswordManager {
         let me = self.clone();
         let parent = window.window.clone().upcast::<gtk::Window>();
         let question = format!("Login für {host} in {} speichern oder aktualisieren? (Dafür wird die Datenbank entsperrt.)", self.label());
+        let generation = self.generation.get();
         window.show_prompt(&question, "Ja", "Nein", move |yes| {
-            if !yes {
+            if !yes || generation != me.generation.get() {
                 return;
             }
             let Some(location) = me.location() else { return };
@@ -645,8 +713,9 @@ impl PasswordManager {
     ) {
         let me = self.clone();
         let parent = window.window.clone().upcast::<gtk::Window>();
+        let generation = self.generation.get();
         window.show_prompt(&question, "Ja, speichern", "Nein", move |yes| {
-            if !yes {
+            if !yes || generation != me.generation.get() {
                 return;
             }
             let Some(location) = me.location() else { return };
@@ -703,7 +772,7 @@ impl PasswordManager {
             "Master-Passwort für\n{}\n\n{}",
             location.path.display(),
             match self.remember() {
-                Remember::Week => "PoeziBrowse merkt es sich danach 7 Tage lang verschlüsselt und fragt dann neu.",
+                Remember::Week => "Bis zu 7 Tage mit TPM 2.0. Ohne TPM-Speicherung wird bei jedem Zugriff neu gefragt.",
                 Remember::Session => "PoeziBrowse merkt es sich, bis du den Browser schließt.",
                 Remember::Never => "Der Passwortmanager bleibt gesperrt – das Passwort wird nur für diesen Vorgang benutzt.",
             }
@@ -718,7 +787,9 @@ impl PasswordManager {
         area.pack_start(&error, false, false, 0);
         let then = Rc::new(RefCell::new(Some(then)));
         let me = self.clone();
+        let generation = me.generation.get();
         dialog.connect_response(move |dialog, response| {
+            if generation != me.generation.get() { dialog.close(); return; }
             if response != gtk::ResponseType::Accept {
                 dialog.hide();
                 dialog.close();
@@ -735,14 +806,25 @@ impl PasswordManager {
             glib::MainContext::default().spawn_local(async move {
                 let check = password.clone();
                 let ok = gio::spawn_blocking(move || vault::open(&location, &check).map(|_| ())).await.unwrap_or_else(|_| Err("Fehler".into()));
+                if generation != me.generation.get() { dialog.close(); return; }
                 dialog.set_sensitive(true);
                 match ok {
                     Ok(()) => {
-                        me.keep_master(&password);
                         if me.remember() == Remember::Week {
+                            dialog.set_sensitive(false);
                             let stored = password.clone();
-                            let _ = gio::spawn_blocking(move || secret::store(Kind::Master, &stored)).await;
+                            let sealed = gio::spawn_blocking(move || secret::seal(Kind::Master, &stored)).await.ok().flatten();
+                            if generation != me.generation.get() { dialog.close(); return; }
+                            me.forget_master();
+                            if !sealed.is_some_and(secret::Sealed::save) {
+                                if let Some(parent) = dialog.transient_for() {
+                                    info_dialog(&parent, "Keine TPM-Speicherung", "Das Master-Passwort gilt nur für diesen Vorgang. Beim nächsten Zugriff wirst du erneut gefragt.");
+                                }
+                            }
+                        } else if me.remember() == Remember::Session {
+                            me.cache.put(Kind::Master, &password);
                         }
+                        me.locked.set(false);
                         dialog.hide();
                         dialog.close();
                         if let Some(then) = then.borrow_mut().take() {
@@ -796,8 +878,8 @@ impl PasswordManager {
         error.set_xalign(0.0);
         let note = dim_label(
             "PoeziBrowse liest die Datenbank nur, wenn eine Seite ein Login-Formular hat, und füllt erst nach deinem Klick aus. \
-             Gespeichert wird nur, wenn du „Ja“ drückst – über KeePassXC selbst (keepassxc-cli). Das Master-Passwort wird mit dem \
-             TPM-Chip deines PCs verschlüsselt (oder im Schlüsselbund) und nach 7 Tagen neu abgefragt. Im Klartext wird es nie gespeichert.",
+             Gespeichert wird nur, wenn du „Ja“ drückst – über KeePassXC selbst (keepassxc-cli). Die 7-Tage-Option erfordert TPM 2.0. \
+             Ohne TPM-Speicherung wird das Master-Passwort dann bei jedem Zugriff neu abgefragt.",
         );
         area.pack_start(&intro, false, false, 0);
         area.pack_start(&keepass, false, false, 0);
@@ -810,7 +892,7 @@ impl PasswordManager {
         area.pack_start(&repeat, false, false, 0);
         let remember_label = dim_label("Master-Passwort merken:");
         let remember = gtk::ComboBoxText::new();
-        remember.append(Some("week"), "7 Tage (verschlüsselt mit dem TPM-Chip)");
+        remember.append(Some("week"), "Bis zu 7 Tage (TPM 2.0 erforderlich)");
         remember.append(Some("session"), "Bis PoeziBrowse geschlossen wird");
         remember.append(Some("never"), "Nie – jedes Mal fragen (dauerhaft gesperrt)");
         remember.set_active_id(Some(match self.remember() {
@@ -856,7 +938,9 @@ impl PasswordManager {
         dialog.show_all();
         update();
         let me = self.clone();
+        let generation = me.generation.get();
         dialog.connect_response(move |dialog, response| {
+            if generation != me.generation.get() { dialog.close(); return; }
             let Some(app) = me.app() else { return };
             if response != gtk::ResponseType::Accept {
                 if app.config.borrow().password_manager.is_empty() {
@@ -876,8 +960,8 @@ impl PasswordManager {
             let kind = if keepass.is_active() { "keepassxc" } else { "own" };
             let mode = match remember.active_id().as_deref() {
                 Some("session") => Remember::Session,
-                Some("never") => Remember::Never,
-                _ => Remember::Week,
+                Some("week") => Remember::Week,
+                _ => Remember::Never,
             };
             let pass = Zeroizing::new(password.text().to_string());
             if pass.is_empty() {
@@ -916,24 +1000,24 @@ impl PasswordManager {
                         vault::create_database(&loc, &check)?;
                     }
                     let logins = vault::open(&loc, &check)?;
-                    let key = get_or_create_index_key();
+                    let key = get_or_create_index_key()?;
                     let hashes = index_hashes(key.as_bytes(), &logins);
                     let state = vault::file_state(&loc.path);
                     write_index(&hashes, state);
-                    secret::forget(Kind::Master);
-                    let store = if mode == Remember::Week { Some(secret::store(Kind::Master, &check)) } else { None };
+                    let store = if mode == Remember::Week { secret::seal(Kind::Master, &check) } else { None };
                     Ok::<_, String>((hashes, state, key, store, logins.len()))
                 })
                 .await
                 .unwrap_or_else(|_| Err("Fehler".into()));
+                if generation != me.generation.get() { dialog.close(); return; }
                 dialog.set_sensitive(true);
                 match result {
                     Ok((hashes, state, key, store, count)) => {
-                        if mode != Remember::Never {
-                            me.cache.put(Kind::Master, &pass);
-                        } else {
-                            me.cache.clear(Kind::Master);
-                        }
+                        me.invalidate();
+                        me.forget_master();
+                        me.locked.set(false);
+                        let stored = store.is_some_and(secret::Sealed::save);
+                        if mode == Remember::Session { me.cache.put(Kind::Master, &pass); }
                         me.cache.put(Kind::IndexKey, &key);
                         *me.index.borrow_mut() = Index { hashes, state, loaded: true };
                         if let Some(app) = me.app() {
@@ -958,10 +1042,11 @@ impl PasswordManager {
                                 "Passwortmanager eingerichtet",
                                 &format!(
                                     "{count} Einträge gefunden.\n\n{}",
-                                    match store {
-                                        Some(store) => format!("Das Master-Passwort liegt jetzt {}.", store.describe()),
-                                        None if mode == Remember::Session => "Das Master-Passwort bleibt nur im Arbeitsspeicher, bis du PoeziBrowse schließt.".to_string(),
-                                        None => "Der Passwortmanager bleibt gesperrt und fragt jedes Mal nach dem Master-Passwort.".to_string(),
+                                    match mode {
+                                        Remember::Week if stored => "Das Master-Passwort ist bis zu sieben Tage mit TPM 2.0 und Benutzerbindung gespeichert.",
+                                        Remember::Week => "TPM-Speicherung nicht verfügbar. Bei jedem Zugriff wird neu gefragt.",
+                                        Remember::Session => "Das Master-Passwort bleibt nur im Arbeitsspeicher, bis du PoeziBrowse schließt.",
+                                        Remember::Never => "Bei jedem Zugriff wird nach dem Master-Passwort gefragt.",
                                     }
                                 ),
                             );
@@ -983,7 +1068,9 @@ impl PasswordManager {
         self.with_logins(parent, move |logins, _| {
             let window = gtk::Window::new(gtk::WindowType::Toplevel);
             window.set_title(&format!("Passwörter – {}", me.label()));
+            me.managers.borrow_mut().push(window.downgrade());
             window.set_transient_for(Some(&parent2));
+            window.set_destroy_with_parent(true);
             window.set_default_size(720, 560);
             window.style_context().add_class("password-manager");
             let root = gtk::Box::new(Orientation::Vertical, 8);
@@ -1036,11 +1123,7 @@ impl PasswordManager {
             let f = fill_list.clone();
             search.connect_search_changed(move |s| f(&s.text()));
             let me2 = me.clone();
-            let w = window.clone();
-            lock.connect_clicked(move |_| {
-                me2.lock();
-                w.close();
-            });
+            lock.connect_clicked(move |_| me2.lock());
             let me2 = me.clone();
             let w = window.clone();
             let p = parent2.clone();
@@ -1143,6 +1226,19 @@ fn info_dialog(parent: &gtk::Window, title: &str, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalidation_discards_pending_passwords_and_cache() {
+        let pm = PasswordManager::new(Weak::new());
+        let before = pm.generation.get();
+        pm.cache.put(Kind::Master, "temporary");
+        pm.recent_submit.replace(Some(("example.org".into(), "test".into(), Instant::now())));
+        pm.invalidate();
+        assert_ne!(before, pm.generation.get());
+        assert!(pm.cache.get(Kind::Master).is_none());
+        assert!(pm.recent_submit.borrow().is_none());
+        assert!(!pm.may_load());
+    }
 
     #[test]
     fn index_hmac_is_keyed() {

@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.10.1 – PoeziBrowse
+
+- Share bar settings across layouts, add six palettes and individual RGB controls, and provide transitions that respect animation and saver settings.
+- Replace the small screenshot icon with scalable artwork for the app and built-in pages.
+- Preserve manually opened local tabs and support localhost, IPv4 and IPv6 loopback addresses.
+- Require explicit TPM storage for the seven-day master password option. Prompt again when sealing fails. Invalidate pending password actions on lock.
+- Check HTTPS origin and port again before filling. Confirm related HTTPS hosts individually. Offer a separate WebKit tab from Chromium.
+- Keep Tor bookmarks in Tor tabs, disable the password manager there and wait for a ready Tor process. Request the Linux sandbox for Chromium and fall back to WebKit when prerequisites are missing.
+
+## v0.10.0 – PoeziBrowse
+
+- Added five live layouts, including vertical tabs and the previous classic layout. Glass is the default.
+- Load large lists progressively, move address suggestions off the GTK loop, cache site icons and avoid polling inactive Chromium tabs.
+- Keep form submissions, redirects and popups in their original engine. Preserve site exceptions while filters load.
+- Use the poezibrowse package, command, application ID and profile. Bundle the matching CEF libraries for Arch Linux.
+
 ## v0.9.2 – GPU rendering back on NVIDIA, YouTube crash fixed / GPU-Darstellung auf NVIDIA zurück, YouTube-Absturz behoben
 
 **English**

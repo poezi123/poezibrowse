@@ -16,6 +16,17 @@ pub struct Snapshot {
     pub state: Option<Vec<u8>>,
 }
 
+thread_local! {
+    static APP_ICON: Option<gtk::gdk_pixbuf::Pixbuf> = {
+        let data = std::io::Cursor::new(include_bytes!("../assets/poezibrowse.png").as_slice());
+        gtk::gdk_pixbuf::Pixbuf::from_read(data).ok().and_then(|image| {
+            let size = image.width().min(image.height());
+            image.new_subpixbuf((image.width()-size)/2, (image.height()-size)/2, size, size)
+                .scale_simple(16, 16, gtk::gdk_pixbuf::InterpType::Bilinear)
+        })
+    };
+}
+
 pub struct Tab {
     pub id: u64,
     pub mode: Mode,
@@ -26,6 +37,8 @@ pub struct Tab {
     spinner: gtk::Spinner,
     title: gtk::Label,
     audio: gtk::Button,
+    audio_muted: Cell<bool>,
+    active: Cell<bool>,
     pub close_button: gtk::Button,
     pub page: RefCell<Option<Box<dyn Page>>>,
     pub opener: RefCell<Weak<Tab>>,
@@ -87,6 +100,8 @@ impl Tab {
             spinner,
             title,
             audio,
+            audio_muted: Cell::new(false),
+            active: Cell::new(false),
             close_button,
             page: RefCell::new(None),
             opener: RefCell::default(),
@@ -101,13 +116,14 @@ impl Tab {
     }
 
     pub fn set_active(&self, active: bool) {
+        if self.active.replace(active) == active {
+            return;
+        }
         let style = self.chip.style_context();
         if active {
             style.add_class("active");
         } else {
-            if style.has_class("active") {
-                self.last_active.set(Instant::now());
-            }
+            self.last_active.set(Instant::now());
             style.remove_class("active");
         }
     }
@@ -188,8 +204,13 @@ impl Tab {
 
     pub fn refresh_label(&self) {
         let title = self.title();
-        self.title.set_text(&title);
-        self.label.set_tooltip_text(Some(&if self.is_sleeping() { format!("{title}\n(schläft – RAM freigegeben)") } else { title }));
+        if self.title.text().as_str() != title {
+            self.title.set_text(&title);
+        }
+        let tip = if self.is_sleeping() { format!("{title}\n(schläft – RAM freigegeben)") } else { title };
+        if self.label.tooltip_text().as_deref() != Some(tip.as_str()) {
+            self.label.set_tooltip_text(Some(&tip));
+        }
 
         let page = self.page.borrow();
         let loading = page.as_ref().is_some_and(|p| p.is_loading());
@@ -211,6 +232,9 @@ impl Tab {
             } else {
                 match page.as_ref().and_then(|p| p.favicon()) {
                 Some(pixbuf) => self.icon.set_from_pixbuf(Some(&pixbuf)),
+                None if !self.is_sleeping() && self.uri().starts_with("poezi://") => {
+                    APP_ICON.with(|icon| self.icon.set_from_pixbuf(icon.as_ref()));
+                }
                 None => self.icon.set_from_icon_name(
                     Some(if self.is_sleeping() { "weather-clear-night-symbolic" } else { "poezi-page-symbolic" }),
                     gtk::IconSize::Menu,
@@ -221,10 +245,13 @@ impl Tab {
         let playing = page.as_ref().is_some_and(|p| p.is_playing_audio());
         let muted = page.as_ref().is_some_and(|p| p.is_muted());
         self.audio.set_visible(playing || muted);
-        self.audio.set_image(Some(&gtk::Image::from_icon_name(
-            Some(if muted { "audio-volume-muted-symbolic" } else { "audio-volume-high-symbolic" }),
-            gtk::IconSize::Menu,
-        )));
+        if self.audio_muted.replace(muted) != muted {
+            self.audio.set_image(Some(&gtk::Image::from_icon_name(
+                Some(if muted { "audio-volume-muted-symbolic" } else { "audio-volume-high-symbolic" }),
+                gtk::IconSize::Menu,
+            )));
+            self.audio.set_tooltip_text(Some(if muted { "Ton einschalten" } else { "Stummschalten" }));
+        }
     }
 
     pub fn audio_button(&self) -> &gtk::Button {

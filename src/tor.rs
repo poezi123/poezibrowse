@@ -20,7 +20,7 @@ pub struct Status {
 
 impl Status {
     pub fn ready(&self) -> bool {
-        self.running && self.progress >= 100
+        self.running && self.progress >= 100 && self.error.is_none()
     }
 
     pub fn label(&self) -> String {
@@ -247,12 +247,15 @@ impl Tor {
                 }
             });
         }
+        let pid = child.id();
         *self.child.borrow_mut() = Some(child);
         self.set_status(Status { running: true, summary: "Starte Tor".into(), ..Status::default() });
 
         let me = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(250), move || {
             let Some(me) = me.upgrade() else { return glib::ControlFlow::Break };
+            // An old timer must never update a replacement Tor process.
+            if me.child.borrow().as_ref().is_none_or(|child| child.id() != pid) { return glib::ControlFlow::Break; }
             let mut status = me.status();
             let mut changed = false;
             while let Ok(line) = rx.try_recv() {
@@ -271,6 +274,7 @@ impl Tor {
             let exited = me.child.borrow_mut().as_mut().is_none_or(|c| c.try_wait().ok().flatten().is_some());
             if exited {
                 me.child.borrow_mut().take();
+                me.watching.set(false);
                 if status.error.is_none() && status.running {
                     status.error = Some("Tor wurde beendet.".into());
                 }
@@ -491,6 +495,19 @@ pub fn circuit_for(host: &str) -> Result<Vec<Relay>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_bootstrapped_running_tor_is_ready() {
+        let mut s = Status { running: true, progress: 99, ..Status::default() };
+        assert!(!s.ready());
+        s.progress = 100;
+        assert!(s.ready());
+        s.error = Some("offline".into());
+        assert!(!s.ready());
+        s.running = false;
+        s.error = None;
+        assert!(!s.ready());
+    }
 
     #[test]
     fn bridge_lines() {

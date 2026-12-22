@@ -5,7 +5,7 @@ use gtk::cairo;
 use gtk::glib;
 use gtk::prelude::*;
 
-use crate::config::{Config, Mode};
+use crate::config::{Config, Design, Mode};
 
 const DRIFT_PIXELS_PER_SECOND: f64 = 8.0;
 const TEXTURE: &[u8] = include_bytes!("../assets/titelleiste.png");
@@ -16,6 +16,8 @@ thread_local! {
 }
 
 struct State {
+    classic: bool,
+    custom: Option<crate::colors::Palette>,
     pattern: bool,
     animation: bool,
     active: bool,
@@ -29,6 +31,8 @@ struct State {
 impl Default for State {
     fn default() -> State {
         State {
+            classic: false,
+            custom: None,
             pattern: false,
             animation: false,
             active: true,
@@ -79,8 +83,10 @@ impl TitleBar {
     pub fn apply(&self, config: &Config) {
         {
             let mut s = self.state.borrow_mut();
-            s.pattern = config.titlebar_pattern;
-            s.animation = config.titlebar_animation;
+            s.classic = config.design == Design::Classic;
+            s.custom = config.palette();
+            s.pattern = s.classic && config.titlebar_pattern;
+            s.animation = config.titlebar_animation && config.animations && !config.saver_mode;
             let fps = config.titlebar_fps.clamp(1, 60);
             if s.fps != fps {
                 s.fps = fps;
@@ -153,6 +159,7 @@ fn tick(widget: &gtk::HeaderBar, s: &mut State) {
 }
 
 fn draw(widget: &gtk::HeaderBar, cr: &cairo::Context, s: &State) {
+    if !s.classic { return; }
     let width = widget.allocated_width() as f64;
     let height = widget.allocated_height() as f64;
     if width <= 0.0 || height <= 0.0 {
@@ -185,6 +192,11 @@ fn draw(widget: &gtk::HeaderBar, cr: &cairo::Context, s: &State) {
         });
     }
 
+    if let Some(p) = s.custom {
+        let (r, g, b) = p.bars.components();
+        cr.set_source_rgba(r, g, b, if s.pattern { 0.83 } else { 1.0 });
+        let _ = cr.paint();
+    }
     let tint = match s.mode {
         Some(Mode::Private) => Some([(0.42, 0.10, 0.62, 0.55), (0.62, 0.08, 0.42, 0.45)]),
         Some(Mode::Tor) => Some([(0.49, 0.27, 0.60, 0.60), (0.20, 0.55, 0.35, 0.40)]),

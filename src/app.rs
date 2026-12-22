@@ -48,16 +48,18 @@ pub struct App {
     session_dirty: Cell<bool>,
     quitting: Cell<bool>,
     system_dark: std::cell::OnceCell<bool>,
+    appearance: std::cell::OnceCell<gtk::CssProvider>,
     start_action: Cell<Option<&'static str>>,
+    normal_started: Cell<bool>,
     environment_checked: Cell<bool>,
     me: Weak<App>,
 }
 
 impl App {
-    pub fn new(gtk_app: &gtk::Application) -> Rc<App> {
+    pub fn new(gtk_app: &gtk::Application, config: Config) -> Rc<App> {
         Rc::new_cyclic(|me| App {
             gtk_app: gtk_app.clone(),
-            config: RefCell::new(Config::load()),
+            config: RefCell::new(config),
             webkit: RefCell::new(None),
             webkit_private: RefCell::new(None),
             webkit_tor: RefCell::new(None),
@@ -75,7 +77,9 @@ impl App {
             session_dirty: Cell::new(false),
             quitting: Cell::new(false),
             system_dark: std::cell::OnceCell::new(),
+            appearance: std::cell::OnceCell::new(),
             start_action: Cell::new(None),
+            normal_started: Cell::new(false),
             environment_checked: Cell::new(false),
             me: me.clone(),
         })
@@ -90,7 +94,17 @@ impl App {
                 Theme::Light => false,
                 Theme::Dark => true,
             });
-            settings.set_gtk_enable_animations(config.animations);
+            settings.set_gtk_enable_animations(config.motion_ms() != 0);
+        }
+        let provider = self.appearance.get_or_init(|| {
+            let css = gtk::CssProvider::new();
+            if let Some(screen) = gtk::gdk::Screen::default() {
+                gtk::StyleContext::add_provider_for_screen(&screen, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
+            }
+            css
+        });
+        if let Err(e) = provider.load_from_data(crate::colors::gtk_css(&config).as_bytes()) {
+            eprintln!("poezibrowse: GTK colors: {e}");
         }
         for window in self.windows.borrow().iter() {
             window.titlebar.apply(&config);
@@ -117,6 +131,7 @@ impl App {
     }
 
     pub fn first_run_checks(self: &Rc<Self>) {
+        if self.last_window().is_some_and(|w| w.current_mode() == Mode::Tor) { return; }
         if !self.environment_checked.replace(true) {
             self.environment_checks();
         }
@@ -127,7 +142,9 @@ impl App {
         glib::timeout_add_local_once(Duration::from_millis(600), move || {
             if let Some(app) = me.upgrade() {
                 if let Some(window) = app.last_window() {
-                    app.passwords.setup_dialog(window.window.upcast_ref());
+                    if window.current_mode() == Mode::Normal {
+                        app.passwords.setup_dialog(window.window.upcast_ref());
+                    }
                 }
             }
         });
@@ -158,7 +175,7 @@ impl App {
                 );
                 return;
             }
-            if app.config.borrow().webkit_update_check {
+            if window.current_mode() == Mode::Normal && app.config.borrow().webkit_update_check {
                 let window = window.clone();
                 glib::MainContext::default().spawn_local(async move {
                     let Ok(Some(newer)) = gio::spawn_blocking(crate::system::webkit_update_check).await else { return };
@@ -220,17 +237,12 @@ impl App {
         load_css();
         crate::system::install_fallback_icons();
         self.apply_appearance();
-        self.passwords.remember_changed();
-        if self.config.borrow().remember_logins && crate::cookies::supported() {
-            crate::cookies::preload();
-        }
         let wants_blocker = {
             let c = self.config.borrow();
             c.block_ads || c.malware_protection
         };
         if wants_blocker {
             let blocker = Blocker::new();
-            blocker.start();
             *self.blocker.borrow_mut() = Some(blocker);
         }
         self.start_timers();
@@ -240,7 +252,7 @@ impl App {
                 for window in app.windows.borrow().iter() {
                     window.tor_status_changed();
                 }
-                if status.ready() {
+                if status.ready() || status.error.is_some() {
                     app.reload_pages_starting_with("poezi://tor");
                 }
             }
@@ -269,6 +281,7 @@ impl App {
     }
 
     fn on_exit_cleanup(&self) {
+        if !self.normal_started.get() { return; }
         let (cookies, cache, history, remember) = {
             let c = self.config.borrow();
             (c.clear_cookies_on_exit, c.clear_cache_on_exit, c.clear_history_on_exit, c.remember_logins)
@@ -307,11 +320,16 @@ impl App {
             return engine.clone();
         }
         let me = self.me.clone();
+        if mode == Mode::Normal {
+            if self.config.borrow().remember_logins && crate::cookies::supported() { crate::cookies::preload(); }
+            if self.passwords.enabled() { self.passwords.remember_changed(); }
+        }
         let handler: crate::engine::webkit::SchemeHandler = Rc::new(move |uri: &str| match me.upgrade() {
+            Some(app) if mode == Mode::Tor => pages::handle("poezi://tor", &app),
             Some(app) => pages::handle(uri, &app),
             None => ("text/plain".into(), Vec::new()),
         });
-        let engine = WebKitEngine::new(&self.config.borrow(), mode, self.tor.port, handler);
+        let engine = WebKitEngine::new(&self.config.borrow(), mode, &self.tor, handler);
         let pm = self.passwords.clone();
         engine.set_content_manager_hook(Rc::new(move |ucm, view| pm.setup_page(ucm, view, mode)));
         let me = self.me.clone();
@@ -321,6 +339,9 @@ impl App {
             }
         });
         if let Some(blocker) = self.blocker.borrow().clone() {
+            if mode == Mode::Normal || self.engines().is_empty() {
+                blocker.start(mode == Mode::Normal);
+            }
             let me = self.me.clone();
             let me2 = self.me.clone();
             engine.set_blocking(Blocking {
@@ -368,6 +389,7 @@ impl App {
     }
 
     pub fn create_page(&self, engine: EngineKind, mode: Mode, uri: &str) -> Box<dyn Page> {
+        if mode == Mode::Normal { self.normal_started.set(true); }
         #[cfg(feature = "cef")]
         if engine == EngineKind::Chromium && mode == Mode::Normal && is_web_uri(uri) {
             let zoom = self.config.borrow().default_zoom;
@@ -544,6 +566,18 @@ impl App {
     }
 
     pub fn open_uris(self: &Rc<Self>, uris: &[String]) {
+        let mode = match self.start_action.take() {
+            Some("new-tor-tab") => Mode::Tor,
+            Some("new-private-tab") => Mode::Private,
+            _ => Mode::Normal,
+        };
+        if mode.is_private() {
+            let window = self.last_window().unwrap_or_else(|| self.new_window(false));
+            if mode == Mode::Tor { self.tor.start(&self.config.borrow()); }
+            for uri in uris { window.open_tab_in(uri, false, mode); }
+            window.window.present();
+            return;
+        }
         let window = match self.last_window() {
             Some(w) => w,
             None => {
@@ -566,7 +600,7 @@ impl App {
     }
 
     fn save_session(&self) {
-        if !self.config.borrow().restore_session {
+        if !self.normal_started.get() || !self.config.borrow().restore_session {
             return;
         }
         let windows = self.windows.borrow();
@@ -574,26 +608,28 @@ impl App {
         for window in windows.iter() {
             let current = window.current_tab().map(|t| t.id);
             let mut state = WindowState::default();
-            for (i, tab) in window.tabs().iter().filter(|t| t.mode == Mode::Normal).enumerate() {
-                let snapshot = match tab.page.borrow().as_ref() {
-                    Some(page) => Snapshot {
-                        uri: page.uri().unwrap_or_default(),
-                        title: page.title().unwrap_or_default(),
-                        engine: page.engine(),
-                        state: page.save_state(),
-                    },
-                    None => match tab.snapshot.borrow().clone() {
-                        Some(s) => s,
-                        None => continue,
-                    },
+            for tab in window.tabs().iter().filter(|t| t.mode == Mode::Normal) {
+                let saved = match tab.page.borrow().as_ref() {
+                    Some(page) => {
+                        let Some(uri) = page.uri().filter(|u| !u.is_empty()) else { continue };
+                        TabState::from_snapshot(&Snapshot {
+                            uri,
+                            title: page.title().unwrap_or_default(),
+                            engine: page.engine(),
+                            state: page.save_state(),
+                        })
+                    }
+                    None => {
+                        // Avoid copying the entire history buffer of each sleeping tab.
+                        let snapshot = tab.snapshot.borrow();
+                        let Some(s) = snapshot.as_ref().filter(|s| !s.uri.is_empty()) else { continue };
+                        TabState::from_snapshot(s)
+                    }
                 };
-                if snapshot.uri.is_empty() {
-                    continue;
-                }
                 if Some(tab.id) == current {
-                    state.active = i;
+                    state.active = state.tabs.len();
                 }
-                state.tabs.push(TabState::from_snapshot(&snapshot));
+                state.tabs.push(saved);
             }
             if !state.tabs.is_empty() {
                 session.windows.push(state);
@@ -1095,5 +1131,10 @@ fn load_css() {
     );
     if let Some(screen) = gtk::gdk::Screen::default() {
         gtk::StyleContext::add_provider_for_screen(&screen, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        let designs = gtk::CssProvider::new();
+        if let Err(e) = designs.load_from_data(include_bytes!("../assets/designs/gtk.css")) {
+            eprintln!("poezibrowse: GTK design error: {e}");
+        }
+        gtk::StyleContext::add_provider_for_screen(&screen, &designs, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
     }
 }

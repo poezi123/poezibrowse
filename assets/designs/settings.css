@@ -1,0 +1,48 @@
+.design-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(118px,1fr)); gap:10px; grid-column:1/-1; }
+.design-grid label { display:grid; grid-template-columns:18px 1fr; align-items:center; gap:9px 5px;
+  font-size:12px; cursor:pointer; padding:7px; background:var(--bg); border:2px solid transparent; border-radius:12px; }
+.design-grid label:has(input:checked) { border-color:var(--accent); color:var(--accent); font-weight:650; }
+.design-grid input { margin:0 2px; accent-color:var(--accent); }
+.design-grid .sample { display:block; height:76px; grid-column:1/-1; position:relative; border-radius:7px; background-size:100% 100% !important; }
+.sample:before,.sample:after { content:""; position:absolute; }
+.sample:before { top:0; right:0; left:0; height:11px; border-radius:7px 7px 0 0; background:#262838; border-top:5px solid #131522; }
+.sample:after { width:52%; height:6px; border-radius:6px; background:#ffffff75; left:24%; top:47%; }
+.sample.compact { background:url(poezi://compact),#141e33; }
+.sample.glass { background:url(poezi://aurora),linear-gradient(130deg,#104278,#160d36 50%,#7828ae); }
+.sample.glass:before { border-color:#281445; background:#41215a; }
+.sample.mix { background:url(poezi://aurora),linear-gradient(150deg,#0d1327,#361c55); }
+.sample.side { background:url(poezi://alpine); }
+.sample.side:before { border-left:18px solid #cfe0d5; border-top:9px solid #f1f8f6; height:calc(100% - 9px); background:none; }
+.sample.side:after { left:31%; background:white; }
+.sample.classic { background:linear-gradient(125deg,#0e9c92,#1d3fbf 62%,#7c42de); }
+.sample.classic:before { border-top:7px solid #351360; background:#101520; height:14px; }
+.sample.classic:after { width:65%; left:18%; }
+.bar-options,.swatches,.color-controls,.color-editor>div {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.bar-options {border-top:1px solid var(--line);padding-top:14px;gap:12px 23px;font-size:14px}
+.bar-options label {display:flex;gap:8px;align-items:center;cursor:pointer}
+.bar-options input {margin:0;width:17px;height:17px;accent-color:var(--accent)}
+.bar-options .muted {margin-left:auto;font-size:12px}
+.swatches {gap:8px}
+.swatches .tone {flex:1;min-width:76px;font-size:12px;padding:7px 4px 5px;border:2px solid transparent;
+  background:var(--bg);color:var(--fg);font-weight:500;cursor:pointer;border-radius:12px}
+.swatches .tone[aria-pressed=true] {border-color:var(--accent);font-weight:700}
+.tone i {display:block;border-radius:7px;height:28px;margin:0 2px 6px;background:linear-gradient(115deg,var(--s) 43%,var(--b) 43% 72%,var(--a) 72%);box-shadow:inset 0 0 0 1px #8883}
+.tone[data-colors=""] i {background:linear-gradient(115deg,#18132e,#3565bb 35%,#25bdaf 60%,#c788ec)}
+.color-controls {margin:16px 0}
+.color-editor {flex:1;min-width:145px}
+.color-editor label {font-size:13px;font-weight:600;display:block;margin-bottom:6px}
+.color-editor>div {gap:7px;flex-wrap:nowrap}
+.color-editor input[type=color] {flex:none;width:40px;height:38px;cursor:pointer;padding:1px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+.color-editor input[type=text] {min-width:0;font:14px monospace}
+.color-editor input:invalid {border-color:var(--danger)}
+.color-preview {background:var(--start);border-radius:12px;overflow:hidden;text-align:center;border:1px solid var(--line)}
+.color-preview div {background:var(--bars);padding:8px 12px;display:flex;gap:9px}
+.color-preview i,.color-preview b {width:52px;height:11px;border-radius:6px;background:var(--swatch);box-shadow:inset 0 0 0 1px #8884}
+.color-preview i {width:110px;background:#8886}
+.color-preview strong {display:block;color:var(--ink);font-size:21px;padding:12px;letter-spacing:-.6px}
+.color-preview span {color:var(--swatch);text-shadow:0 0 2px var(--ink)}
+body.anim .design-grid label,body.anim .tone,body.anim .color-preview,body.anim .color-preview * {
+  transition:background-color var(--motion) ease, color var(--motion) ease, transform var(--motion) ease, border-color var(--motion) ease}
+body.anim .design-grid label:hover,body.anim .tone:hover {transform:translateY(-3px)}
+body.anim .design-grid input:checked,body.anim .tone[aria-pressed=true] i {animation:pb-select var(--motion) ease-out}
+@keyframes pb-select {from {transform:scale(.85)} 65% {transform:scale(1.05)} to {transform:none}}

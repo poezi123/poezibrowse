@@ -1,8 +1,11 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use futures_channel::mpsc;
+use futures_util::StreamExt;
 
 use cef::rc::Rc as _;
 use cef::*;
@@ -130,7 +133,6 @@ wrap_app! {
                 command_line.append_switch(Some(&CefString::from("disable-gpu")));
                 command_line.append_switch(Some(&CefString::from("disable-gpu-compositing")));
             }
-            command_line.append_switch(Some(&CefString::from("no-sandbox")));
         }
     }
 }
@@ -158,11 +160,27 @@ pub fn ensure_initialized() -> bool {
         eprintln!("poezibrowse: Chromium unavailable (Unix socket: {error}), using WebKit");
         return false;
     }
+    // No setuid helper is shipped. CEF may abort during startup on hosts
+    // without unprivileged user namespaces. Prefer a normal WebKit tab there.
+    static NAMESPACES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*NAMESPACES.get_or_init(|| {
+        use std::process::{Command, Stdio};
+        let root = std::fs::read_to_string("/proc/self/status").ok().and_then(|s| {
+            s.lines().find(|line| line.starts_with("Uid:"))?.split_whitespace().nth(2)?.parse::<u32>().ok()
+        }).is_none_or(|uid| uid == 0);
+        !root && Command::new("/usr/bin/unshare")
+            .args(["--user", "--pid", "--net", "--fork", "/usr/bin/true"])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .status().is_ok_and(|status| status.success())
+    }) {
+        eprintln!("poezibrowse: Chromium sandbox prerequisites unavailable, using WebKit");
+        return false;
+    }
     register_api_version();
     let args = cef::args::Args::new();
     let mut app = PoeziApp::new();
     let mut settings = cef::Settings::default();
-    settings.no_sandbox = 1;
+    settings.no_sandbox = 0;
     settings.external_message_pump = 1;
     settings.multi_threaded_message_loop = 0;
     settings.windowless_rendering_enabled = 1;
@@ -221,15 +239,15 @@ enum BridgeMsg {
 struct Bridge {
     log_requests: AtomicBool,
     intercepting: AtomicBool,
-    queue: Mutex<VecDeque<BridgeMsg>>,
+    events: mpsc::UnboundedSender<BridgeMsg>,
 }
 
 impl Bridge {
-    fn new() -> Self {
+    fn new(events: mpsc::UnboundedSender<BridgeMsg>) -> Self {
         Bridge {
             log_requests: AtomicBool::new(false),
             intercepting: AtomicBool::new(false),
-            queue: Mutex::new(VecDeque::new()),
+            events,
         }
     }
 }
@@ -255,7 +273,7 @@ struct Inner {
 }
 
 impl Inner {
-    fn new(zoom: f64) -> Self {
+    fn new(zoom: f64, events: mpsc::UnboundedSender<BridgeMsg>) -> Self {
         Inner {
             sink: SinkSlot::default(),
             browser: RefCell::new(None),
@@ -264,7 +282,7 @@ impl Inner {
             title: RefCell::new(None),
             uri: RefCell::new(None),
             loading: Cell::new(false),
-            bridge: Arc::new(Bridge::new()),
+            bridge: Arc::new(Bridge::new(events)),
             on_intercept: RefCell::new(None),
             can_back: Cell::new(false),
             can_fwd: Cell::new(false),
@@ -308,48 +326,42 @@ fn host_of(inner: &Rc<Inner>) -> Option<BrowserHost> {
     browser.and_then(|b| b.host())
 }
 
-fn drain_bridge(inner: &Rc<Inner>) {
-    let msgs: Vec<BridgeMsg> = match inner.bridge.queue.lock() {
-        Ok(mut q) => q.drain(..).collect(),
-        Err(_) => return,
-    };
-    for msg in msgs {
-        match msg {
-            BridgeMsg::RendererTerminated(code) => {
-                if !inner.closing.get() {
-                    inner.sink.emit(PageEvent::Crashed(format!("Chromium, Fehler {code}")));
-                }
+fn handle_bridge(inner: &Rc<Inner>, msg: BridgeMsg) {
+    match msg {
+        BridgeMsg::RendererTerminated(code) => {
+            if !inner.closing.get() {
+                inner.sink.emit(PageEvent::Crashed(format!("Chromium, Fehler {code}")));
             }
-            BridgeMsg::Log { method, url } => {
-                inner.sink.emit(PageEvent::Request(crate::intercept::RequestRecord {
-                    method,
-                    url,
-                    headers: Vec::new(),
-                }));
-            }
-            BridgeMsg::Hold {
+        }
+        BridgeMsg::Log { method, url } => {
+            inner.sink.emit(PageEvent::Request(crate::intercept::RequestRecord {
                 method,
                 url,
-                callback,
-                browser,
-            } => {
-                let route = inner.on_intercept.borrow().clone();
-                let held = crate::engine::Held::new(method, url, move |d| match d {
-                    crate::engine::HeldDecision::Forward => callback.cont(),
-                    crate::engine::HeldDecision::Drop => callback.cancel(),
-                    crate::engine::HeldDecision::ForwardTo(new_url) => {
-                        callback.cancel();
-                        if let Some(browser) = browser {
-                            if let Some(frame) = browser.main_frame() {
-                                frame.load_url(Some(&CefString::from(new_url.as_str())));
-                            }
+                headers: Vec::new(),
+            }));
+        }
+        BridgeMsg::Hold {
+            method,
+            url,
+            callback,
+            browser,
+        } => {
+            let route = inner.on_intercept.borrow().clone();
+            let held = crate::engine::Held::new(method, url, move |d| match d {
+                crate::engine::HeldDecision::Forward => callback.cont(),
+                crate::engine::HeldDecision::Drop => callback.cancel(),
+                crate::engine::HeldDecision::ForwardTo(new_url) => {
+                    callback.cancel();
+                    if let Some(browser) = browser {
+                        if let Some(frame) = browser.main_frame() {
+                            frame.load_url(Some(&CefString::from(new_url.as_str())));
                         }
                     }
-                });
-                match route {
-                    Some(route) => route(held),
-                    None => held.forward(),
                 }
+            });
+            match route {
+                Some(route) => route(held),
+                None => held.forward(),
             }
         }
     }
@@ -594,8 +606,9 @@ wrap_render_handler! {
             if buffer.is_null() || width <= 0 || height <= 0 {
                 return;
             }
-            let stride = width * 4;
-            let len = (stride * height) as usize;
+            let Some(stride) = width.checked_mul(4) else { return };
+            let Some(len) = stride.checked_mul(height) else { return };
+            let len = len as usize;
             let src = unsafe { std::slice::from_raw_parts(buffer, len) };
             let mut cell = self.inner.surface.borrow_mut();
             let reuse = cell
@@ -607,8 +620,8 @@ wrap_render_handler! {
                 .filter_map(|r| {
                     let x = r.x.clamp(0, width);
                     let y = r.y.clamp(0, height);
-                    let w = (r.x + r.width).clamp(0, width) - x;
-                    let h = (r.y + r.height).clamp(0, height) - y;
+                    let w = r.x.saturating_add(r.width).clamp(0, width) - x;
+                    let h = r.y.saturating_add(r.height).clamp(0, height) - y;
                     (w > 0 && h > 0).then_some((x, y, w, h))
                 })
                 .collect();
@@ -619,6 +632,11 @@ wrap_render_handler! {
                     if let Ok(mut sdata) = surface.data() {
                         if partial {
                             for &(x, y, w, h) in &rects {
+                                if w == width {
+                                    let rows = (y * stride) as usize..((y + h) * stride) as usize;
+                                    sdata[rows.clone()].copy_from_slice(&src[rows]);
+                                    continue;
+                                }
                                 for row in y..y + h {
                                     let start = (row * stride + x * 4) as usize;
                                     let end = start + (w * 4) as usize;
@@ -674,27 +692,22 @@ wrap_resource_request_handler! {
             }
             let method = userfree_str(request.method()).unwrap_or_else(|| "GET".into());
             if self.bridge.log_requests.load(Ordering::Relaxed) {
-                if let Ok(mut q) = self.bridge.queue.lock() {
-                    q.push_back(BridgeMsg::Log {
-                        method: method.clone(),
-                        url: url.clone(),
-                    });
-                }
+                let _ = self.bridge.events.unbounded_send(BridgeMsg::Log {
+                    method: method.clone(),
+                    url: url.clone(),
+                });
             }
             let is_web = url.starts_with("http://") || url.starts_with("https://");
             if is_web && self.bridge.intercepting.load(Ordering::Relaxed) {
                 if let Some(callback) = callback {
                     let callback = callback.clone();
                     let browser = browser.map(|b| b.clone());
-                    if let Ok(mut q) = self.bridge.queue.lock() {
-                        q.push_back(BridgeMsg::Hold {
-                            method,
-                            url,
-                            callback,
-                            browser,
-                        });
-                    }
-                    return ReturnValue::CONTINUE_ASYNC;
+                    let msg = BridgeMsg::Hold { method, url, callback, browser };
+                    return if self.bridge.events.unbounded_send(msg).is_ok() {
+                        ReturnValue::CONTINUE_ASYNC
+                    } else {
+                        ReturnValue::CANCEL
+                    };
                 }
             }
             ReturnValue::CONTINUE
@@ -715,9 +728,7 @@ wrap_request_handler! {
             error_code: i32,
             _error_string: Option<&CefString>,
         ) {
-            if let Ok(mut queue) = self.bridge.queue.lock() {
-                queue.push_back(BridgeMsg::RendererTerminated(error_code));
-            }
+            let _ = self.bridge.events.unbounded_send(BridgeMsg::RendererTerminated(error_code));
         }
 
         fn resource_request_handler(
@@ -730,6 +741,9 @@ wrap_request_handler! {
             _request_initiator: Option<&CefString>,
             _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
         ) -> Option<ResourceRequestHandler> {
+            if !self.bridge.log_requests.load(Ordering::Relaxed) && !self.bridge.intercepting.load(Ordering::Relaxed) {
+                return None;
+            }
             Some(PoeziResourceRequest::new(self.bridge.clone(), is_navigation != 0))
         }
     }
@@ -866,15 +880,21 @@ impl ChromiumPage {
     }
 
     fn unattached(zoom: f64) -> Self {
-        let inner = Rc::new(Inner::new(zoom));
-
-        let drain_weak = Rc::downgrade(&inner);
-        glib::timeout_add_local(std::time::Duration::from_millis(15), move || match drain_weak.upgrade() {
-            Some(inner) => {
-                drain_bridge(&inner);
-                glib::ControlFlow::Continue
+        let (sender, mut events) = mpsc::unbounded();
+        let inner = Rc::new(Inner::new(zoom, sender));
+        // No per-tab timer. The receiver sleeps until CEF has something for GTK.
+        let weak = Rc::downgrade(&inner);
+        glib::MainContext::default().spawn_local(async move {
+            let mut batch = 0;
+            while let Some(msg) = events.next().await {
+                let Some(inner) = weak.upgrade() else { break };
+                handle_bridge(&inner, msg);
+                batch += 1;
+                if batch == 64 {
+                    batch = 0;
+                    glib::timeout_future(std::time::Duration::from_millis(1)).await;
+                }
             }
-            None => glib::ControlFlow::Break,
         });
 
         let area = gtk::DrawingArea::new();
@@ -1294,7 +1314,8 @@ mod tests {
 
     #[test]
     fn renderer_failure_reaches_only_live_tabs() {
-        let inner = Rc::new(Inner::new(1.0));
+        let (tx, mut rx) = mpsc::unbounded();
+        let inner = Rc::new(Inner::new(1.0, tx));
         let crashes = Rc::new(Cell::new(0));
         let count = crashes.clone();
         inner.sink.set(Rc::new(move |event| {
@@ -1304,8 +1325,8 @@ mod tests {
         }));
         for closing in [false, true] {
             inner.closing.set(closing);
-            inner.bridge.queue.lock().unwrap().push_back(BridgeMsg::RendererTerminated(1));
-            drain_bridge(&inner);
+            assert!(inner.bridge.events.unbounded_send(BridgeMsg::RendererTerminated(1)).is_ok());
+            handle_bridge(&inner, rx.try_recv().unwrap());
             assert_eq!(crashes.get(), 1);
         }
     }

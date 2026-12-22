@@ -125,7 +125,7 @@ impl Blocker {
         self.filters.borrow().iter().filter(|(id, _)| ids.contains(&id.as_str())).map(|(_, f)| f.clone()).collect()
     }
 
-    pub fn start(self: &Rc<Self>) {
+    pub fn start(self: &Rc<Self>, allow_network: bool) {
         let me = Rc::downgrade(self);
         let loaded: Rc<RefCell<Vec<(String, Filter)>>> = Rc::default();
         let pending = Rc::new(std::cell::Cell::new(IDENTIFIERS.len()));
@@ -143,7 +143,7 @@ impl Blocker {
                 if !filters.is_empty() {
                     me.set_filters(filters);
                 }
-                if !complete || is_stale() {
+                if allow_network && (!complete || is_stale()) {
                     me.update();
                 }
             });

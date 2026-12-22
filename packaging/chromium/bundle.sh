@@ -11,7 +11,7 @@ if [ ! -x "$binary" ]; then
   exit 1
 fi
 
-cefdir="$(find "$root/target/release/build" -maxdepth 3 -type d -name cef_linux_x86_64 | head -1)"
+cefdir="${CEF_PATH:-$(find "$root/target/release/build" -type d -name cef_linux_x86_64 -print -quit)}"
 if [ -z "$cefdir" ]; then
   echo "CEF-Distribution nicht gefunden unter target/release/build" >&2
   exit 1
@@ -27,7 +27,6 @@ install -Dm755 "$cefdir/libvk_swiftshader.so" "$dest/libvk_swiftshader.so"
 install -Dm755 "$cefdir/libEGL.so" "$dest/libEGL.so" 2>/dev/null || true
 install -Dm755 "$cefdir/libGLESv2.so" "$dest/libGLESv2.so" 2>/dev/null || true
 install -Dm755 "$cefdir/libvulkan.so.1" "$dest/libvulkan.so.1" 2>/dev/null || true
-install -Dm4755 "$cefdir/chrome-sandbox" "$dest/chrome-sandbox"
 for f in icudtl.dat v8_context_snapshot.bin snapshot_blob.bin chrome_100_percent.pak chrome_200_percent.pak resources.pak vk_swiftshader_icd.json; do
   [ -f "$cefdir/$f" ] && install -Dm644 "$cefdir/$f" "$dest/$f"
 done
