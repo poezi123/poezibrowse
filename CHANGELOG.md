@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.10.4 – PoeziBrowse
+
+- Fill saved logins from the shared KeePass vault in Chromium after an explicit selection. Keep the existing TPM and session settings and the Tor exclusion. Check HTTPS, the certificate, the active document and form destination before filling.
+- Save, update or generate logins in Chromium through a native dialog. No automatic form capture in Chromium.
+- Provide a GTK file chooser for Chromium on GitHub release pages. Keep these transfers awake.
+- Add a dedicated, optional GitHub CLI upload button for release drafts in normal tabs in both engines. Confirm the repository, tag and files, verify checksums and skip identical assets. Leave publication to the owner.
+
 ## v0.10.3 – PoeziBrowse
 
 - Handle external file drops on WebKitGTK even when the engine reports an empty file list. Confirm the destination and selected files before sharing. Leave normal file pickers and internal tab and bookmark drags intact.

@@ -5,6 +5,7 @@ mod config;
 mod cookies;
 mod countries;
 mod engine;
+mod github;
 mod intercept;
 mod memory;
 mod pages;

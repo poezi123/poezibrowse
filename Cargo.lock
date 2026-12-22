@@ -1687,7 +1687,7 @@ dependencies = [
 
 [[package]]
 name = "poezibrowse"
-version = "0.10.3"
+version = "0.10.4"
 dependencies = [
  "adblock",
  "cairo-rs",

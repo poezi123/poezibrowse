@@ -1,16 +1,20 @@
 <p align="center"><img src="packaging/linux/io.github.poezi123.PoeziBrowse.svg" width="64" alt="PoeziBrowse"></p>
 
-## PoeziBrowse 0.10.3 for Linux x86_64
+## PoeziBrowse 0.10.4 for Linux x86_64
 
-Install the local x86_64 build with `sudo pacman -U ./poezibrowse-0.10.3-1-x86_64.pkg.tar.zst`. Run `poezibrowse`. It reuses the regular PoeziBrowse XDG profile. The test build keeps its separate profile. To build this checkout, run `makepkg -si` in `packaging/arch`.
+Install the local x86_64 build with `sudo pacman -U ./poezibrowse-0.10.4-1-x86_64.pkg.tar.zst`. Run `poezibrowse`. It reuses the regular PoeziBrowse XDG profile. The test build keeps its separate profile. To build this checkout, run `makepkg -si` in `packaging/arch`.
 
 Select a preview in **Einstellungen → Design** and click **Speichern**. All five layouts share the favorites and sidebar controls. B · Glas remains the default. Choose a palette under **Farben** or set the accent, toolbar and start page colors separately. A custom wallpaper takes precedence.
 
-WebKit is the default. The optional Chromium engine uses a separate profile and requests the Linux sandbox. A failed prerequisite check selects WebKit. The key button can reopen the page in a new WebKit tab. The password manager requires verified HTTPS. New profiles prompt each time. The seven-day option requires TPM 2.0 and user-scoped systemd credentials. Re-enter your master password after upgrading. The KDBX stays in place. Install keepassxc to save entries.
+WebKit is the default. The optional Chromium engine uses a separate profile and requests the Linux sandbox. A failed prerequisite check selects WebKit. The key button fills saved logins in both engines using the same vault, unlock policy and verified HTTPS. Chromium requires a visible main-document password field with a same-origin form target and closed developer tools. Save or update logins explicitly using the browser dialog. Chromium does not collect submitted passwords. New profiles prompt each time. The seven-day option requires TPM 2.0 and user-scoped systemd credentials. Re-enter your master password after upgrading. The KDBX stays in place. Install keepassxc to save entries.
 
 Tor tabs use ephemeral WebKit storage, separate bookmarks and no password manager. They require a ready Tor process and reject local destinations. For local checks see `tests/navigation_smoke.py`, `tests/tor_offline.py` and `tests/interaction_bench.py`.
 
-### Uploads in 0.10.3
+### GitHub releases in 0.10.4
+
+In a normal tab, open a GitHub repository’s Releases page and select **Release-Upload**. This optional route uses the GitHub CLI (Arch package `github-cli`, Debian package `gh`). Run `gh auth login --hostname github.com --web` once. The CLI account may differ from your browser account. Choose the files, enter an existing Git tag and confirm the repository and file list. Up to 32 regular files with simple package names can go into a new or existing draft. The browser verifies sizes and SHA-256 digests and never overwrites assets. Review the draft, title and release notes on GitHub and publish it yourself. Unsaved fields in the website editor do not transfer. The WebKit website uploader may still fail. Chromium also has a native file picker for the GitHub release form.
+
+### Uploads
 
 In normal and private WebKit tabs, drop local files onto a web upload area and confirm the destination and file list. This works on HTTPS and loopback pages in the main document. Switching tabs or navigating away cancels the prompt. Up to 64 regular files can be dropped together. Directories, embedded frames and Tor tabs are excluded. Sites may impose additional restrictions. Their normal file chooser remains available.
 
@@ -22,7 +26,7 @@ In a normal or private tab, typing `0.0.0.0:8030` opens `http://127.0.0.1:8030`.
 
 The RAM estimate is visible in all five layouts. Closing a tab mutes its audio and unloads the page. Website permission prompts now default to a one-time decision. Saved grants are scoped to the scheme, host and port. Previous host-only grants require fresh confirmation.
 
-On Garuda and Arch, notices for WebKitGTK updates use the local Pacman package database. PoeziBrowse never performs a system update. On Debian 13, Ubuntu 24.04 or Linux Mint 22, use `sudo apt install ./poezibrowse_0.10.3_amd64.deb`. For the generic archive, see [the installation instructions](packaging/release/README.md).
+On Garuda and Arch, notices for WebKitGTK updates use the local Pacman package database. PoeziBrowse never performs a system update. On Debian 13, Ubuntu 24.04 or Linux Mint 22, use `sudo apt install ./poezibrowse_0.10.4_amd64.deb`. For the generic archive, see [the installation instructions](packaging/release/README.md).
 
 ---
 

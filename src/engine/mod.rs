@@ -147,6 +147,10 @@ pub trait Page {
     fn print(&self, _parent: &gtk::Window) {}
     fn show_inspector(&self) {}
 
+    fn password_target(&self) -> Option<crate::passwords::Target> {
+        self.webview().map(crate::passwords::Target::WebKit)
+    }
+
     fn webview(&self) -> Option<webkit2gtk::WebView> {
         None
     }

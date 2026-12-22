@@ -1,7 +1,7 @@
 # Build in packaging/arch in the source checkout. CEF_PATH may be set to a
 # matching, flattened cef-rs distribution. Otherwise cargo downloads it.
 pkgname=poezibrowse
-pkgver=0.10.3
+pkgver=0.10.4
 pkgrel=1
 pkgdesc='Webbrowser mit fünf Designs, schlafenden Tabs, WebKitGTK und Chromium'
 arch=('x86_64')
@@ -15,6 +15,7 @@ depends=('glibc>=2.39' 'webkit2gtk-4.1>=2.40' 'gtk3' 'vte3' 'dbus' 'glib2' 'glib
          'bubblewrap' 'xdg-dbus-proxy' 'util-linux' 'coreutils')
 makedepends=('cargo' 'pkgconf' 'ninja' 'cmake')
 optdepends=('tor: Tor-Tabs'
+            'github-cli: GitHub-Release-Uploads direkt im Browser'
             'systemd: TPM-gestützte Speicherung des Master-Passworts'
             'libsecret: Schlüsselbund für Cookies und Passwortindex'
             'keepassxc: Anmeldungen in einer KeePassXC-Datenbank speichern'

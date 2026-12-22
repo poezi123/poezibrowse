@@ -39,6 +39,7 @@ pub struct BrowserWindow {
     pub ram_label: gtk::Label,
     pub downloads: gtk::ListBox,
     password_button: gtk::Button,
+    release_button: gtk::Button,
     circuit_button: gtk::Button,
     prompt_holder: gtk::Box,
     suggestions: gtk::ListStore,
@@ -153,6 +154,10 @@ impl BrowserWindow {
         header.pack_end(&downloads_button);
         let password_button = icon_button("dialog-password-symbolic", "Passwörter");
         header.pack_end(&password_button);
+        let release_button = gtk::Button::with_label("Release-Upload");
+        release_button.set_no_show_all(true);
+        release_button.set_tooltip_text(Some("Dateien mit der GitHub-CLI an einen Release-Entwurf anhängen"));
+        header.pack_end(&release_button);
         let circuit_button = gtk::Button::new();
         circuit_button.set_image(Some(&sidebar::image(&sidebar::TOR_ICON, scale)));
         circuit_button.set_tooltip_text(Some("Tor-Verbindung dieser Seite anzeigen"));
@@ -414,6 +419,7 @@ impl BrowserWindow {
             ram_label,
             downloads,
             password_button,
+            release_button,
             circuit_button,
             prompt_holder,
             suggestions,
@@ -560,6 +566,8 @@ impl BrowserWindow {
                 _ => w.toggle_bookmark(),
             })
         });
+        let w = self.weak();
+        self.release_button.connect_clicked(move |button| with(&w, |w| crate::github::choose(w, button)));
         let w = self.weak();
         self.password_button.connect_clicked(move |button| {
             with(&w, |w| {
@@ -1420,27 +1428,24 @@ impl BrowserWindow {
         let Some(tab) = self.current_tab() else { return };
         if tab.mode == Mode::Tor { return; }
         let uri = tab.uri();
-        let view = tab.page.borrow().as_ref().and_then(|page| page.webview());
+        let target = tab.page.borrow().as_ref().and_then(|page| page.password_target());
         if let Ok(mut url) = url::Url::parse(&uri) {
-            let http = url.scheme() == "http";
-            if (http || (view.is_none() && url.scheme() == "https")) && url.host().is_some()
+            if url.scheme() == "http" && url.host().is_some()
                 && url.username().is_empty() && url.password().is_none() {
-                if http && url.set_scheme("https").is_err() { return; }
+                if url.set_scheme("https").is_err() { return; }
                 let origin = url.origin().ascii_serialization();
-                let reason = if http { "Die aktuelle Seite verwendet unverschlüsseltes HTTP." }
-                    else { "In Chromium ist das Ausfüllen nicht verfügbar." };
-                let prompt = format!("{reason} {origin} in einem neuen WebKit-Tab öffnen? Dort den Schlüssel erneut anklicken.");
+                let prompt = format!("Die Seite verwendet HTTP. {origin} in einem neuen Tab öffnen? Dort den Schlüssel erneut anklicken.");
                 let weak = self.weak();
-                self.show_prompt(&prompt, "In WebKit öffnen", "Abbrechen", move |yes| {
+                self.show_prompt(&prompt, "HTTPS öffnen", "Abbrechen", move |yes| {
                     let Some(w) = weak.upgrade() else { return };
                     if yes && w.current_tab().is_some_and(|t| t.id == tab.id && t.uri() == uri) {
-                        w.open_tab_with(url.as_str(), false, EngineKind::Webkit, tab.mode);
+                        w.open_tab_with(url.as_str(), false, tab.engine().unwrap_or_default(), tab.mode);
                     }
                 });
                 return;
             }
         }
-        self.app.passwords.button_clicked(self.window.upcast_ref(), button, view, tab.mode);
+        self.app.passwords.button_clicked(self.window.upcast_ref(), button, target, tab.mode);
     }
 
     fn switch_engine(self: &Rc<Self>) {
@@ -1776,6 +1781,7 @@ impl BrowserWindow {
     }
 
     fn update_entry_icons(&self, uri: &str) {
+        self.release_button.set_visible(self.current_mode() == Mode::Normal && crate::github::repo(uri).is_some());
         let web = uri.starts_with("http://") || uri.starts_with("https://");
         let (star, star_tip) = if !web {
             (None, None)

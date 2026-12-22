@@ -1,4 +1,4 @@
-# PoeziBrowse 0.10.3 · Linux x86_64
+# PoeziBrowse 0.10.4 · Linux x86_64
 
 ## Deutsch
 

@@ -1,11 +1,11 @@
 <p align="center"><img src="packaging/linux/io.github.poezi123.PoeziBrowse.svg" width="64" alt="PoeziBrowse"></p>
 
-## PoeziBrowse 0.10.3 für Linux x86_64
+## PoeziBrowse 0.10.4 für Linux x86_64
 
 Auf Garuda und Arch heißen Paket und Befehl `poezibrowse`. Diese Version verwendet das bestehende PoeziBrowse-Profil unter `~/.config/poezibrowse`, `~/.local/share/poezibrowse` und `~/.cache/poezibrowse`. Die separate Testversion behält ihr eigenes Profil.
 
 ```sh
-sudo pacman -U ./poezibrowse-0.10.3-1-x86_64.pkg.tar.zst
+sudo pacman -U ./poezibrowse-0.10.4-1-x86_64.pkg.tar.zst
 poezibrowse
 ```
 
@@ -17,13 +17,25 @@ Unter **Einstellungen → Design** zwischen A · Kompakt, B · Glas (Vorgabe), C
 
 - In neuen Profilen ist **Nie – jedes Mal fragen** voreingestellt. **Bis PoeziBrowse geschlossen wird** nutzt den Arbeitsspeicher. **Bis zu 7 Tage** setzt TPM 2.0 und eine erfolgreiche benutzergebundene Ver- und Entschlüsselung mit systemd-creds voraus. Andernfalls gilt die Eingabe für den einzelnen Vorgang. Alte automatisch verschlüsselte Master-Passwörter werden nach dem Update nicht geladen. Halte dein Master-Passwort bereit. Die KDBX-Datei bleibt erhalten.
 - Der Schlüsselbund ist eine Ausweichmöglichkeit für Cookie- und Indexschlüssel. Zum Hinzufügen oder Ändern von Einträgen ist das Paket `keepassxc` erforderlich.
-- Im WebKit-Tab den Schlüssel anklicken. Ein Eintrag für eine übergeordnete Domain erfordert eine Bestätigung für die angezeigte HTTPS-Adresse. Bei HTTP oder Chromium bietet PoeziBrowse einen neuen WebKit-Tab mit HTTPS an. Cookies und der aktuelle Formularinhalt werden beim Enginewechsel nicht übertragen.
+- Auf der geladenen HTTPS-Seite den Schlüssel anklicken und einen Eintrag wählen. Chromium und WebKit nutzen denselben KDBX-Tresor mit den gleichen Einstellungen für TPM und Sperren. Eine übergeordnete Domain erfordert eine zusätzliche Bestätigung. Bei HTTP kannst du die Seite in einem neuen HTTPS-Tab öffnen.
+- Chromium prüft den aktiven Tab, die Adresse einschließlich Port, das Zertifikat und das Hauptdokument. Nur sichtbare Passwortfelder mit gleichem Formularursprung sind zulässig. Ein Wechsel der Seite oder des Tabs verwirft die Auswahl. Schließe vor dem Ausfüllen die Entwicklerwerkzeuge. Für neue Einträge unter dem Schlüssel **Login speichern oder Passwort erzeugen** wählen. Das Speichern und Aktualisieren erfolgt in Chromium auf ausdrücklichen Wunsch im Browserdialog. Der Browser liest dort keine abgeschickten Formulare aus.
 - Direkt eingegebene lokale Adressen wie `localhost:3000` bleiben erreichbar. Ein Tor-Tab blockiert lokale Ziele, nutzt temporären Webspeicher und bietet keinen Passwortmanager. Zum Verbinden wird das Paket `tor` benötigt. Tor-Favoriten und Downloads bleiben erhalten. PoeziBrowse bietet nicht die Anonymitätseigenschaften des Tor Browsers.
 - WebKit ist voreingestellt. Die optionale Chromium-Engine fordert die Linux-Sandbox an. Schlägt die Vorprüfung fehl, öffnet PoeziBrowse die Seite in WebKit.
 
 Quellcode und Build-Dateien liegen nach der Installation in `/usr/share/doc/poezibrowse/Quellcode.tar.gz`. Für die Installation ist kein Patch nötig. Zum Bauen aus diesem Checkout im Verzeichnis `packaging/arch` den Befehl `makepkg -si` ausführen. Für lokale Prüfungen siehe `tests/navigation_smoke.py`, `tests/tor_offline.py` und `tests/interaction_bench.py`.
 
-### Dateien hochladen in 0.10.3
+### GitHub-Releases in 0.10.4
+
+Im normalen Tab auf der Release-Seite des Repositorys erscheint **Release-Upload** neben der Adressleiste. Dieser Weg ist unabhängig vom Webformular und braucht die GitHub-CLI. Unter Garuda installierst du sie mit `sudo pacman -S --needed github-cli`, unter Debian mit `sudo apt install gh`. Melde dich einmal mit `gh auth login --hostname github.com --web` an. Das Konto der CLI kann von deinem Browserkonto abweichen.
+
+1. Pushe zuerst deinen Git-Tag und öffne die Releases deines Repositorys.
+2. Klicke **Release-Upload**, wähle bis zu 32 Dateien und gib unten den Tag ein, zum Beispiel `v0.10.4`. Verwende einfache Paketnamen aus Buchstaben, Ziffern, Punkt, Unterstrich oder Bindestrich.
+3. Prüfe Repository, Tag und Dateien und bestätige **In Entwurf hochladen**. Bleibe bis zur Bestätigung im Browser. Vorhandene Dateien werden anhand der Größe und SHA-256 geprüft. Der Browser überschreibt keine Anhänge.
+4. Öffne anschließend die Liste der Releases und bearbeite den Entwurf. Prüfe Titel und Beschreibung und veröffentliche ihn selbst. Ungespeicherte Eingaben im GitHub-Webformular werden nicht übernommen.
+
+Das ursprüngliche GitHub-Formular kann in WebKit weiterhin Fehler melden. Chromium verwendet für die Dateiauswahl bei GitHub-Releases auch ohne die CLI einen lokalen GTK-Dialog.
+
+### Dateien hochladen
 
 In normalen und privaten WebKit-Tabs kannst du Dateien aus dem Dateimanager auf das Upload-Feld einer HTTPS-Seite oder eines lokalen Testservers ziehen. Prüfe Ziel und Dateiliste im Browserdialog und klicke auf **Übergeben**. Beim Abbrechen oder Wechseln der Seite wird die Auswahl verworfen. Ein Dateidrop soll keinen Download der lokalen Datei auslösen. Die Übergabe funktioniert für bis zu 64 reguläre Dateien im Hauptdokument. Ordner, eingebettete Fremdseiten und Tor-Tabs sind ausgenommen.
 
@@ -35,7 +47,7 @@ Bei manueller Eingabe wird `0.0.0.0:8030` zu `http://127.0.0.1:8030` und `[::]:8
 
 Alle fünf Designs zeigen die RAM-Schätzung. Beim Schließen wird der Tab stummgeschaltet und die Seite entladen. Berechtigungen gelten zunächst einmalig. Beim Speichern zählen Protokoll, Host und Port. Früher nur für einen Host erteilte Freigaben müssen erneut bestätigt werden.
 
-Für Garuda und Arch richtet sich der WebKit-Hinweis nach der lokalen Pacman-Paketliste. Der Browser führt keine Systemupdates aus. Unter Debian 13, Ubuntu 24.04 und Linux Mint 22 mit `sudo apt install ./poezibrowse_0.10.3_amd64.deb` installieren. Für das allgemeine Archiv gibt es eine [Installationsanleitung](packaging/release/README.md).
+Für Garuda und Arch richtet sich der WebKit-Hinweis nach der lokalen Pacman-Paketliste. Der Browser führt keine Systemupdates aus. Unter Debian 13, Ubuntu 24.04 und Linux Mint 22 mit `sudo apt install ./poezibrowse_0.10.4_amd64.deb` installieren. Für das allgemeine Archiv gibt es eine [Installationsanleitung](packaging/release/README.md).
 
 ---
 

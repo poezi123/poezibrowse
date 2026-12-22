@@ -1,7 +1,9 @@
+mod upload;
+pub(crate) mod credentials;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use futures_channel::mpsc;
@@ -236,7 +238,26 @@ enum BridgeMsg {
     },
 }
 
+// Shared by the copies of one request handler. The last copy releases its
+// wake lock even if a request is cancelled before a completion callback.
+struct PendingUpload(Arc<Bridge>);
+
+impl PendingUpload {
+    fn new(bridge: &Arc<Bridge>) -> Arc<Self> {
+        bridge.uploads.fetch_add(1, Ordering::Relaxed);
+        Arc::new(Self(bridge.clone()))
+    }
+}
+
+impl Drop for PendingUpload {
+    fn drop(&mut self) {
+        self.0.uploads.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 struct Bridge {
+    release_page: AtomicBool,
+    uploads: AtomicUsize,
     log_requests: AtomicBool,
     intercepting: AtomicBool,
     events: mpsc::UnboundedSender<BridgeMsg>,
@@ -245,6 +266,8 @@ struct Bridge {
 impl Bridge {
     fn new(events: mpsc::UnboundedSender<BridgeMsg>) -> Self {
         Bridge {
+            release_page: AtomicBool::new(false),
+            uploads: AtomicUsize::new(0),
             log_requests: AtomicBool::new(false),
             intercepting: AtomicBool::new(false),
             events,
@@ -256,6 +279,7 @@ struct Inner {
     sink: SinkSlot,
     browser: RefCell<Option<Browser>>,
     closing: Cell<bool>,
+    document: Cell<u64>,
     pending_popups: RefCell<HashMap<i32, ChromiumPage>>,
     title: RefCell<Option<String>>,
     uri: RefCell<Option<String>>,
@@ -278,6 +302,7 @@ impl Inner {
             sink: SinkSlot::default(),
             browser: RefCell::new(None),
             closing: Cell::new(false),
+            document: Cell::new(0),
             pending_popups: RefCell::new(HashMap::new()),
             title: RefCell::new(None),
             uri: RefCell::new(None),
@@ -490,6 +515,7 @@ wrap_load_handler! {
         ) {
             let loading = is_loading != 0;
             self.inner.loading.set(loading);
+            if loading { self.inner.document.set(self.inner.document.get().wrapping_add(1)); }
             self.inner.can_back.set(can_go_back != 0);
             self.inner.can_fwd.set(can_go_forward != 0);
             self.inner.sink.emit(PageEvent::LoadingChanged);
@@ -535,7 +561,10 @@ wrap_display_handler! {
             if !frame.is_some_and(|f| f.is_main() != 0) {
                 return;
             }
-            self.inner.uri.replace(cef_str(url));
+            self.inner.document.set(self.inner.document.get().wrapping_add(1));
+            let uri = cef_str(url);
+            self.inner.bridge.release_page.store(uri.as_deref().and_then(crate::github::repo).is_some(), Ordering::Relaxed);
+            self.inner.uri.replace(uri);
             self.inner.sink.emit(PageEvent::UriChanged);
         }
 
@@ -673,7 +702,7 @@ wrap_render_handler! {
 wrap_resource_request_handler! {
     pub struct PoeziResourceRequest {
         bridge: Arc<Bridge>,
-        _is_navigation: bool,
+        _upload: Option<Arc<PendingUpload>>,
     }
 
     impl ResourceRequestHandler {
@@ -684,6 +713,9 @@ wrap_resource_request_handler! {
             request: Option<&mut Request>,
             callback: Option<&mut Callback>,
         ) -> ReturnValue {
+            if !self.bridge.log_requests.load(Ordering::Relaxed) && !self.bridge.intercepting.load(Ordering::Relaxed) {
+                return ReturnValue::CONTINUE;
+            }
             let Some(request) = request else {
                 return ReturnValue::CONTINUE;
             };
@@ -736,16 +768,18 @@ wrap_request_handler! {
             &self,
             _browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
-            _request: Option<&mut Request>,
-            is_navigation: ::std::os::raw::c_int,
+            request: Option<&mut Request>,
+            _is_navigation: ::std::os::raw::c_int,
             _is_download: ::std::os::raw::c_int,
             _request_initiator: Option<&CefString>,
             _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
         ) -> Option<ResourceRequestHandler> {
-            if !self.bridge.log_requests.load(Ordering::Relaxed) && !self.bridge.intercepting.load(Ordering::Relaxed) {
+            let upload = self.bridge.release_page.load(Ordering::Relaxed)
+                && matches!(request.and_then(|r| userfree_str(r.method())).as_deref(), Some("POST" | "PUT" | "PATCH"));
+            if !upload && !self.bridge.log_requests.load(Ordering::Relaxed) && !self.bridge.intercepting.load(Ordering::Relaxed) {
                 return None;
             }
-            Some(PoeziResourceRequest::new(self.bridge.clone(), is_navigation != 0))
+            Some(PoeziResourceRequest::new(self.bridge.clone(), upload.then(|| PendingUpload::new(&self.bridge))))
         }
     }
 }
@@ -757,9 +791,14 @@ wrap_client! {
         display: DisplayHandler,
         render: RenderHandler,
         request: RequestHandler,
+        dialog: DialogHandler,
     }
 
     impl Client {
+        fn dialog_handler(&self) -> Option<DialogHandler> {
+            Some(self.dialog.clone())
+        }
+
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
             Some(self.life.clone())
         }
@@ -788,7 +827,7 @@ fn make_client(inner: &Rc<Inner>, source: Option<PopupSource>) -> Client {
     let display = PoeziDisplay::new(inner.clone());
     let render = PoeziRender::new(inner.clone());
     let request = PoeziRequest::new(inner.bridge.clone());
-    PoeziClient::new(life, load, display, render, request)
+    PoeziClient::new(life, load, display, render, request, upload::ReleaseDialog::new(inner.clone()))
 }
 
 fn windowless_info() -> WindowInfo {
@@ -940,6 +979,7 @@ impl ChromiumPage {
         let unmap_inner = inner.clone();
         area.connect_unmap(move |_area| {
             unmap_inner.mapped.set(false);
+            unmap_inner.document.set(unmap_inner.document.get().wrapping_add(1));
             if let Some(host) = host_of(&unmap_inner) {
                 host.was_hidden(1);
             }
@@ -1150,6 +1190,10 @@ fn key_character(key: &gdk::keys::Key) -> Option<char> {
 }
 
 impl Page for ChromiumPage {
+    fn password_target(&self) -> Option<crate::passwords::Target> {
+        credentials::Target::new(&self.inner).map(crate::passwords::Target::Chromium)
+    }
+
     fn engine(&self) -> EngineKind {
         EngineKind::Chromium
     }
@@ -1204,6 +1248,10 @@ impl Page for ChromiumPage {
 
     fn can_go_forward(&self) -> bool {
         self.inner.can_fwd.get()
+    }
+
+    fn sending_data(&self) -> bool {
+        self.inner.bridge.uploads.load(Ordering::Relaxed) > 0
     }
 
     fn is_loading(&self) -> bool {
@@ -1304,6 +1352,20 @@ impl Page for ChromiumPage {
 mod tests {
     use super::*;
     use gdk::keys::constants as key;
+
+    #[test]
+    fn overlapping_release_transfers_hold_one_guard_per_request() {
+        let bridge = Arc::new(Bridge::new(mpsc::unbounded().0));
+        let first = PendingUpload::new(&bridge);
+        let copy = first.clone();
+        let second = PendingUpload::new(&bridge);
+        drop(first);
+        assert_eq!(bridge.uploads.load(Ordering::Relaxed), 2);
+        drop(second);
+        assert_eq!(bridge.uploads.load(Ordering::Relaxed), 1);
+        drop(copy);
+        assert_eq!(bridge.uploads.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn form_keys_send_enter_but_not_other_control_characters() {

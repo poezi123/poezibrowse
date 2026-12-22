@@ -1,5 +1,7 @@
 pub mod secret;
 mod vault;
+#[cfg(feature = "cef")]
+mod chromium;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -26,6 +28,39 @@ use vault::{Location, Login};
 const WORLD: &str = "poezibrowse-passwords";
 const HANDLER: &str = "poeziPw";
 const FORM_SCRIPT: &str = include_str!("form.js");
+
+#[derive(Clone)]
+pub(crate) enum Target {
+    WebKit(WebView),
+    #[cfg(feature = "cef")]
+    Chromium(crate::engine::chromium::credentials::Target),
+}
+
+impl Target {
+    fn uri(&self) -> Option<String> {
+        match self {
+            Self::WebKit(v) => v.uri().map(|u| u.to_string()),
+            #[cfg(feature = "cef")]
+            Self::Chromium(t) => t.uri(),
+        }
+    }
+
+    fn is_mapped(&self) -> bool {
+        match self {
+            Self::WebKit(v) => v.is_mapped(),
+            #[cfg(feature = "cef")]
+            Self::Chromium(t) => t.uri().is_some(),
+        }
+    }
+
+    fn secure_host(&self) -> Option<String> {
+        match self {
+            Self::WebKit(v) => PasswordManager::secure_host(v),
+            #[cfg(feature = "cef")]
+            Self::Chromium(t) => vault::https_authority(&t.uri()?),
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct PageInfo {
@@ -446,7 +481,7 @@ impl PasswordManager {
         }
     }
 
-    pub fn button_clicked(self: &Rc<Self>, parent: &gtk::Window, button: &gtk::Button, view: Option<WebView>, mode: Mode) {
+    pub fn button_clicked(self: &Rc<Self>, parent: &gtk::Window, button: &gtk::Button, view: Option<Target>, mode: Mode) {
         if mode == Mode::Tor { return; }
         if !self.enabled() {
             self.setup_dialog(parent);
@@ -462,7 +497,7 @@ impl PasswordManager {
             m.set_margin_end(12);
         }
         popover.add(&bx);
-        let host = view.as_ref().and_then(Self::secure_host);
+        let host = view.as_ref().and_then(Target::secure_host);
         let title = gtk::Label::new(Some(&match &host {
             Some(h) => format!("Logins für {h}"),
             None => "Passwörter".into(),
@@ -479,13 +514,17 @@ impl PasswordManager {
             spinner.start();
             list.pack_start(&spinner, false, false, 6);
         }
-        let generate = gtk::Button::with_label("Sicheres Passwort erzeugen");
+        let generate = gtk::Button::with_label(if matches!(&view, Some(Target::WebKit(_))) {
+            "Sicheres Passwort erzeugen"
+        } else {
+            "Login speichern oder Passwort erzeugen …"
+        });
         let open_manager = gtk::Button::with_label("Passwortmanager öffnen");
         let lock = gtk::Button::with_label("Sperren");
         let row = gtk::Box::new(Orientation::Horizontal, 6);
         row.pack_start(&open_manager, true, true, 0);
         row.pack_start(&lock, false, false, 0);
-        if mode != Mode::Tor && host.is_some() {
+        if (mode == Mode::Normal || matches!(&view, Some(Target::WebKit(_)))) && host.is_some() {
             bx.pack_start(&generate, false, false, 0);
         }
         bx.pack_start(&row, false, false, 0);
@@ -513,9 +552,16 @@ impl PasswordManager {
         let p = popover.clone();
         let v = view.clone();
         let h = host.clone();
+        #[cfg(feature = "cef")]
+        let parent_dialog = parent.clone();
         generate.connect_clicked(move |_| {
             p.popdown();
-            me.generate_for(&v, &h);
+            if !v.is_mapped() || v.secure_host().as_ref() != Some(&h) { return; }
+            match &v {
+                Target::WebKit(web) => me.generate_for(web, &h),
+                #[cfg(feature = "cef")]
+                Target::Chromium(_) => me.edit_login(&parent_dialog, &v, &h),
+            }
         });
         let me = self.clone();
         let p = popover.clone();
@@ -524,7 +570,8 @@ impl PasswordManager {
         let needs_unlock = self.cached_master().is_none();
         let initial_uri = view.uri();
         self.with_logins(parent, move |logins, _| {
-            if !view.is_mapped() || view.uri() != initial_uri || generation != me.generation.get() { p.popdown(); return; }
+            if !view.is_mapped() || view.uri() != initial_uri || generation != me.generation.get()
+                || view.secure_host().as_ref() != Some(&host) { p.popdown(); return; }
             for child in list.children() {
                 list.remove(&child);
             }
@@ -590,10 +637,18 @@ impl PasswordManager {
         });
     }
 
-    fn fill(&self, view: &WebView, host: &str, username: &str, password: &str) {
-        if self.locked.get() || !self.enabled() || !view.is_mapped() || Self::secure_host(view).as_deref() != Some(host) {
+    fn fill(&self, target: &Target, host: &str, username: &str, password: &str) {
+        if self.locked.get() || !self.enabled() || !target.is_mapped() || target.secure_host().as_deref() != Some(host) {
             return;
         }
+        let view = match target {
+            Target::WebKit(v) => v,
+            #[cfg(feature = "cef")]
+            Target::Chromium(t) => {
+                self.fill_chromium(t.clone(), host.to_owned(), username.to_owned(), Zeroizing::new(password.to_owned()), false);
+                return;
+            }
+        };
         let script = Zeroizing::new(format!(
             "window.isSecureContext && location.origin === {} && window.__poeziFill({}, {})",
             serde_json::to_string(&format!("https://{host}")).unwrap_or_default(),

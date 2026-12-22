@@ -70,7 +70,7 @@ Maintainer: poezi123 <poezi123@users.noreply.github.com>
 Installed-Size: $(du -sk --exclude=DEBIAN "$deb" | cut -f1)
 Depends: libc6 (>= 2.39), libgcc-s1, libwebkit2gtk-4.1-0 (>= 2.40), libjavascriptcoregtk-4.1-0 (>= 2.40), libgtk-3-0t64, libsqlite3-0, libglib2.0-0t64, libgdk-pixbuf-2.0-0, libpango-1.0-0, libcairo2, libsoup-3.0-0, libvte-2.91-0, glib-networking, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, libnss3, libnspr4, libcups2t64, libdrm2, libgbm1, libasound2t64, libxkbcommon0, libx11-6, libxcomposite1, libxdamage1, libxrandr2, libxext6, libxfixes3, libatk1.0-0t64, libatk-bridge2.0-0t64, libatspi2.0-0t64, libxcb1, libxkbfile1, libudev1, libexpat1, libdbus-1-3, hicolor-icon-theme, librsvg2-common, bubblewrap, xdg-dbus-proxy, util-linux
 Recommends: gstreamer1.0-plugins-bad, libsecret-tools
-Suggests: tor, keepassxc, systemd
+Suggests: tor, keepassxc, systemd, gh
 Section: web
 Priority: optional
 Homepage: https://github.com/poezi123/poezibrowse
