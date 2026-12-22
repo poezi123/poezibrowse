@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.10.3 – PoeziBrowse
+
+- Handle external file drops on WebKitGTK even when the engine reports an empty file list. Confirm the destination and selected files before sharing. Leave normal file pickers and internal tab and bookmark drags intact.
+- Cancel pending drops when the tab is hidden or navigates. Keep this integration out of Tor tabs.
+- Keep tabs awake during recognized WebKit POST, PUT and PATCH transfers.
+- Add local drag-and-drop tests for a chat-style editor and file inputs, including cancellation, navigation, multiple files and SHA-256 verification.
+
 ## v0.10.2 – PoeziBrowse
 
 - Translate explicitly typed IPv4 and IPv6 listen addresses into loopback destinations in normal and private tabs. Preserve HTTPS, paths, ports, queries and fragments.

@@ -1377,7 +1377,7 @@ impl BrowserWindow {
         }
         tabs.iter()
             .filter(|t| Some(t.id) != current && !self.split_contains(t.id) && !linked.contains(&t.id))
-            .filter(|t| t.page.borrow().as_ref().is_some_and(|p| !p.is_playing_audio() && !p.is_loading()))
+            .filter(|t| t.page.borrow().as_ref().is_some_and(|p| !p.is_playing_audio() && !p.is_loading() && !p.sending_data()))
             .cloned()
             .collect()
     }

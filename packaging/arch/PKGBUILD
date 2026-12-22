@@ -1,7 +1,7 @@
 # Build in packaging/arch in the source checkout. CEF_PATH may be set to a
 # matching, flattened cef-rs distribution. Otherwise cargo downloads it.
 pkgname=poezibrowse
-pkgver=0.10.2
+pkgver=0.10.3
 pkgrel=1
 pkgdesc='Webbrowser mit fünf Designs, schlafenden Tabs, WebKitGTK und Chromium'
 arch=('x86_64')

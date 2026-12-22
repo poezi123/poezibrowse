@@ -1,11 +1,11 @@
 <p align="center"><img src="packaging/linux/io.github.poezi123.PoeziBrowse.svg" width="64" alt="PoeziBrowse"></p>
 
-## PoeziBrowse 0.10.2 für Linux x86_64
+## PoeziBrowse 0.10.3 für Linux x86_64
 
 Auf Garuda und Arch heißen Paket und Befehl `poezibrowse`. Diese Version verwendet das bestehende PoeziBrowse-Profil unter `~/.config/poezibrowse`, `~/.local/share/poezibrowse` und `~/.cache/poezibrowse`. Die separate Testversion behält ihr eigenes Profil.
 
 ```sh
-sudo pacman -U ./poezibrowse-0.10.2-1-x86_64.pkg.tar.zst
+sudo pacman -U ./poezibrowse-0.10.3-1-x86_64.pkg.tar.zst
 poezibrowse
 ```
 
@@ -23,13 +23,19 @@ Unter **Einstellungen → Design** zwischen A · Kompakt, B · Glas (Vorgabe), C
 
 Quellcode und Build-Dateien liegen nach der Installation in `/usr/share/doc/poezibrowse/Quellcode.tar.gz`. Für die Installation ist kein Patch nötig. Zum Bauen aus diesem Checkout im Verzeichnis `packaging/arch` den Befehl `makepkg -si` ausführen. Für lokale Prüfungen siehe `tests/navigation_smoke.py`, `tests/tor_offline.py` und `tests/interaction_bench.py`.
 
-### Neu in 0.10.2
+### Dateien hochladen in 0.10.3
+
+In normalen und privaten WebKit-Tabs kannst du Dateien aus dem Dateimanager auf das Upload-Feld einer HTTPS-Seite oder eines lokalen Testservers ziehen. Prüfe Ziel und Dateiliste im Browserdialog und klicke auf **Übergeben**. Beim Abbrechen oder Wechseln der Seite wird die Auswahl verworfen. Ein Dateidrop soll keinen Download der lokalen Datei auslösen. Die Übergabe funktioniert für bis zu 64 reguläre Dateien im Hauptdokument. Ordner, eingebettete Fremdseiten und Tor-Tabs sind ausgenommen.
+
+Die Webseite entscheidet, welche Dateien sie annimmt. Verwende bei Bedarf ihre Dateiauswahl. PoeziBrowse legt Tabs mit erkannten laufenden Uploads nicht automatisch schlafen.
+
+### Änderungen aus 0.10.2
 
 Bei manueller Eingabe wird `0.0.0.0:8030` zu `http://127.0.0.1:8030` und `[::]:8030` zu `http://[::1]:8030`. Ein ausdrücklich eingegebenes `https://` bleibt erhalten. Das gilt für normale und private Tabs. Tor blockiert lokale Ziele weiterhin. Ein blockierter eingebetteter Inhalt ersetzt die offene Seite im Tor-Tab nicht mehr durch die Startseite.
 
 Alle fünf Designs zeigen die RAM-Schätzung. Beim Schließen wird der Tab stummgeschaltet und die Seite entladen. Berechtigungen gelten zunächst einmalig. Beim Speichern zählen Protokoll, Host und Port. Früher nur für einen Host erteilte Freigaben müssen erneut bestätigt werden.
 
-Für Garuda und Arch richtet sich der WebKit-Hinweis nach der lokalen Pacman-Paketliste. Der Browser führt keine Systemupdates aus. Unter Debian 13, Ubuntu 24.04 und Linux Mint 22 mit `sudo apt install ./poezibrowse_0.10.2_amd64.deb` installieren. Für das allgemeine Archiv gibt es eine [Installationsanleitung](packaging/release/README.md).
+Für Garuda und Arch richtet sich der WebKit-Hinweis nach der lokalen Pacman-Paketliste. Der Browser führt keine Systemupdates aus. Unter Debian 13, Ubuntu 24.04 und Linux Mint 22 mit `sudo apt install ./poezibrowse_0.10.3_amd64.deb` installieren. Für das allgemeine Archiv gibt es eine [Installationsanleitung](packaging/release/README.md).
 
 ---
 

@@ -1,8 +1,8 @@
 <p align="center"><img src="packaging/linux/io.github.poezi123.PoeziBrowse.svg" width="64" alt="PoeziBrowse"></p>
 
-## PoeziBrowse 0.10.2 for Linux x86_64
+## PoeziBrowse 0.10.3 for Linux x86_64
 
-Install the local x86_64 build with `sudo pacman -U ./poezibrowse-0.10.2-1-x86_64.pkg.tar.zst`. Run `poezibrowse`. It reuses the regular PoeziBrowse XDG profile. The test build keeps its separate profile. To build this checkout, run `makepkg -si` in `packaging/arch`.
+Install the local x86_64 build with `sudo pacman -U ./poezibrowse-0.10.3-1-x86_64.pkg.tar.zst`. Run `poezibrowse`. It reuses the regular PoeziBrowse XDG profile. The test build keeps its separate profile. To build this checkout, run `makepkg -si` in `packaging/arch`.
 
 Select a preview in **Einstellungen → Design** and click **Speichern**. All five layouts share the favorites and sidebar controls. B · Glas remains the default. Choose a palette under **Farben** or set the accent, toolbar and start page colors separately. A custom wallpaper takes precedence.
 
@@ -10,13 +10,19 @@ WebKit is the default. The optional Chromium engine uses a separate profile and 
 
 Tor tabs use ephemeral WebKit storage, separate bookmarks and no password manager. They require a ready Tor process and reject local destinations. For local checks see `tests/navigation_smoke.py`, `tests/tor_offline.py` and `tests/interaction_bench.py`.
 
+### Uploads in 0.10.3
+
+In normal and private WebKit tabs, drop local files onto a web upload area and confirm the destination and file list. This works on HTTPS and loopback pages in the main document. Switching tabs or navigating away cancels the prompt. Up to 64 regular files can be dropped together. Directories, embedded frames and Tor tabs are excluded. Sites may impose additional restrictions. Their normal file chooser remains available.
+
+To run the regression tests on an isolated X display with GTK 3, PyGObject, Python 3.11+ and xdotool, use `python3 tests/file_drop.py target/release/poezibrowse`. Add `--large` for three generated package-sized files. The test only sends files to its local HTTP server.
+
 ### Changes in 0.10.2
 
 In a normal or private tab, typing `0.0.0.0:8030` opens `http://127.0.0.1:8030`. Use HTTP for a local HTTP server. Explicit HTTPS stays HTTPS. The equivalent IPv6 shortcut is `[::]:8030`. Tor tabs continue to reject local addresses. Blocked subframes no longer send the entire Tor tab back to the start page.
 
 The RAM estimate is visible in all five layouts. Closing a tab mutes its audio and unloads the page. Website permission prompts now default to a one-time decision. Saved grants are scoped to the scheme, host and port. Previous host-only grants require fresh confirmation.
 
-On Garuda and Arch, notices for WebKitGTK updates use the local Pacman package database. PoeziBrowse never performs a system update. On Debian 13, Ubuntu 24.04 or Linux Mint 22, use `sudo apt install ./poezibrowse_0.10.2_amd64.deb`. For the generic archive, see [the installation instructions](packaging/release/README.md).
+On Garuda and Arch, notices for WebKitGTK updates use the local Pacman package database. PoeziBrowse never performs a system update. On Debian 13, Ubuntu 24.04 or Linux Mint 22, use `sudo apt install ./poezibrowse_0.10.3_amd64.deb`. For the generic archive, see [the installation instructions](packaging/release/README.md).
 
 ---
 

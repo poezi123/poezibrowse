@@ -577,6 +577,7 @@ fn page_address(uri: &str) -> &str {
 }
 
 pub struct WebKitPage {
+    writes: std::cell::Cell<usize>,
     // One explicit browser-initiated local GET, scoped to this WebView.
     direct_local: RefCell<Option<url::Url>>,
     favicon: RefCell<Option<(i32, Pixbuf)>>,
@@ -588,8 +589,9 @@ pub struct WebKitPage {
 
 impl WebKitPage {
     fn new(engine: Rc<WebKitEngine>, view: WebView, content_manager: UserContentManager) -> Rc<Self> {
-        let page = Rc::new(WebKitPage { direct_local: RefCell::default(), favicon: RefCell::default(), engine, view, content_manager, sink: SinkSlot::default() });
+        let page = Rc::new(WebKitPage { writes: Default::default(), direct_local: RefCell::default(), favicon: RefCell::default(), engine, view, content_manager, sink: SinkSlot::default() });
         page.connect_signals();
+        if page.engine.mode != Mode::Tor { super::file_drop::attach(&page.view); }
         page.view.show();
         page
     }
@@ -673,6 +675,23 @@ impl WebKitPage {
 
         let s = sink.clone();
         let engine = Rc::downgrade(&self.engine);
+        // A document can finish loading long before a file transfer completes.
+        // Keep only a counter, never any payload or request details.
+        let weak = Rc::downgrade(self);
+        v.connect_resource_load_started(move |_, resource, request| {
+            if matches!(request.http_method().as_deref(), Some("POST" | "PUT" | "PATCH")) {
+                use webkit2gtk::WebResourceExt;
+                if let Some(page) = weak.upgrade() {
+                    page.writes.set(page.writes.get() + 1);
+                    let weak = weak.clone();
+                    resource.connect_finished(move |_| {
+                        if let Some(page) = weak.upgrade() {
+                            page.writes.set(page.writes.get().saturating_sub(1));
+                        }
+                    });
+                }
+            }
+        });
         v.connect_resource_load_started(move |_, _, request| {
             let Some(engine) = engine.upgrade() else { return };
             if !engine.log_requests.get() {
@@ -1532,6 +1551,9 @@ impl Page for PageHandle {
     }
     fn can_go_forward(&self) -> bool {
         self.0.view.can_go_forward()
+    }
+    fn sending_data(&self) -> bool {
+        self.0.writes.get() != 0
     }
     fn is_loading(&self) -> bool {
         self.0.view.is_loading()

@@ -1,6 +1,7 @@
 #[cfg(feature = "cef")]
 pub mod chromium;
 pub mod webkit;
+mod file_drop;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -121,6 +122,9 @@ pub trait Page {
     fn can_go_back(&self) -> bool;
     fn can_go_forward(&self) -> bool;
     fn is_loading(&self) -> bool;
+    fn sending_data(&self) -> bool {
+        false
+    }
 
     fn zoom(&self) -> f64;
     fn set_zoom(&self, level: f64);
